@@ -1,0 +1,1 @@
+"""Workspace routes — implementation pending."""

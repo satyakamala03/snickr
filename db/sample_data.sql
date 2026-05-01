@@ -1,0 +1,2 @@
+-- Optional seed data for local development and demos.
+-- Load after init_db.sql and procedures.sql.

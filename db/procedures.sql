@@ -1,0 +1,2 @@
+-- Stored procedures for snickr (run after init_db.sql).
+-- Implement incrementally; keep definitions idempotent where practical (CREATE OR REPLACE).
