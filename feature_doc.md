@@ -67,16 +67,16 @@ If you swap anything, swap it in this section first so we have a single source o
 
 ## 3 Schema revisions to Project 1
 
-Locked-in changes already in `init_db.sql`:
+Locked-in changes in `init_db.sql` (do not change without updating this doc):
 
-- `Channel.type` is a CHECK enum of `('public','private','direct')`  
-- `Message.sent_time DEFAULT CURRENT_TIMESTAMP`  
-- `Message.content` non-empty after trim
+- `Channel.type` is `NOT NULL` with `CHECK (type IN ('public','private','direct'))`
+- `Message.sent_time` is `NOT NULL` with `DEFAULT CURRENT_TIMESTAMP`
+- `Message.content` is `NOT NULL` with `CHECK (length(trim(content)) > 0)` (non-empty after trim)
+- `User.password_hash` stores **only** the password hash (e.g. werkzeug/bcrypt); never store plaintext passwords
 
-Proposed additions for Project 2 (decide before backend starts coding auth):
+UI / API convention:
 
-- `User.password` already exists. Confirm we store **only** the bcrypt hash, never the plaintext. Rename to `password_hash` if it makes the intent clearer.  
-- —use sort by name instead of timestamp  easy for user to find the channel
+- Channel lists in the app sort by **channel name** (`cname`) ascending (not by last activity) so users can scan predictably.
 
 Anything not in this list should not change.
 
@@ -92,7 +92,7 @@ Required by spec:
 4. As a workspace member I can create a public channel.
 5. As a workspace member I can create a private channel and invite members to it.
 6. As any two users in the same workspace I can start a direct channel.
-7. As a workspace member I can invite other people (by email) to the workspace.  not allowed or should be conditional ( for simplicity we can keep this limited to only admins)
+7. As a **workspace admin** I can invite other people (by email) to the workspace.
 8. As any member of a public channel I can invite other workspace members to that channel.
 9. As an invitee I can accept or reject pending invitations (workspace-level and channel-level).
 10. As a channel member I can post a message to that channel.
@@ -101,6 +101,8 @@ Required by spec:
 13. As an admin I can promote another workspace member to admin.
 
 Out of scope: realtime push (no websockets), file upload, threading, emoji reactions, mobile app, mobile-responsive polish beyond what Mantine gives for free.
+
+**In scope for messages:** Markdown in `Message.content` (see §13). Frontend must render with a safe pipeline (e.g. sanitize or trusted subset); server stores and returns plain UTF-8 strings only.
 
 ---
 
@@ -134,7 +136,7 @@ All endpoints prefixed with `/api`. JSON in, JSON out. Errors are `{ "error": "h
 
 | Method | Path                 | Body                                     | Returns                                     | Notes               |
 | ------ | -------------------- | ---------------------------------------- | ------------------------------------------- | ------------------- |
-| POST   | `/api/auth/register` | `{email, username, nickname?, password}` | `{ uid, username }`                         | also logs in        |
+| POST   | `/api/auth/register` | `{email, username, nickname?, password}` | `{ uid, username }`                         | also logs in; `password` is hashed into `User.password_hash` only |
 | POST   | `/api/auth/login`    | `{username_or_email, password}`          | `{ uid, username }`                         | sets session cookie |
 | POST   | `/api/auth/logout`   | —                                        | `{ ok: true }`                              | clears session      |
 | GET    | `/api/auth/me`       | —                                        | `{ uid, username, nickname, email }` or 401 | used by FE on boot  |
@@ -149,9 +151,10 @@ All endpoints prefixed with `/api`. JSON in, JSON out. Errors are `{ "error": "h
 | POST   | `/api/workspaces`                   | `{wsname, description?}` | `{wsid}`                                | `sp_create_workspace`                |
 | GET    | `/api/workspaces/:wsid`             | —                        | `{wsid, wsname, description, role}`     | SELECT (auth gate: must be accepted) |
 | GET    | `/api/workspaces/:wsid/members`     | —                        | `[{uid, username, nickname, is_admin}]` | SELECT                               |
-| POST   | `/api/workspaces/:wsid/invitations` | `{invitee_email}`        | `{ ok: true }`                          | `sp_invite_to_workspace`             |
+| POST   | `/api/workspaces/:wsid/invitations` | `{invitee_email}`        | `{ ok: true }`                          | `sp_invite_to_workspace` (admin only) |
 | POST   | `/api/workspaces/:wsid/admins`      | `{target_uid}`           | `{ ok: true }`                          | `sp_promote_admin`                   |
 
+Only **workspace admins** may call `POST /api/workspaces/:wsid/invitations`.
 
 **Channels**
 
@@ -159,10 +162,15 @@ All endpoints prefixed with `/api`. JSON in, JSON out. Errors are `{ "error": "h
 | Method | Path                                                | Body / Query                     | Returns                                        | Procedure                                                                             |
 | ------ | --------------------------------------------------- | -------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------- |
 | GET    | `/api/workspaces/:wsid/channels`                    | —                                | `[{cname, type, role}]` for channels I can see | SELECT                                                                                |
-| POST   | `/api/workspaces/:wsid/channels`                    | `{cname, type, members?: uid[]}` | `{cname, type}`                                | `sp_create_public_channel` / `sp_create_private_channel` / `sp_create_direct_channel` |
+| POST   | `/api/workspaces/:wsid/channels`                    | See **Channel create bodies** below | `{cname, type}`                                | `sp_create_public_channel` / `sp_create_private_channel` / `sp_create_direct_channel` |
 | GET    | `/api/workspaces/:wsid/channels/:cname`             | —                                | `{cname, type, role}`                          | SELECT (auth gate: accepted member)                                                   |
 | POST   | `/api/workspaces/:wsid/channels/:cname/invitations` | `{invitee_uid}`                  | `{ ok: true }`                                 | `sp_invite_to_channel`                                                                |
 
+**Channel create bodies (locked)**
+
+- **Public:** `{ "cname", "type": "public" }`
+- **Private:** `{ "cname", "type": "private", "members": [<uid>, ...] }` — each listed user (and any semantics the SP defines for the creator) gets **pending** channel membership until they accept; creator is workspace **admin** per `sp_create_private_channel`.
+- **Direct:** `{ "type": "direct", "other_uid": <int> }` — `cname` optional; if omitted, the server assigns a unique `cname` (implementation detail, must be stable for duplicates). Creates the `direct` channel and access rows per §6. **Do not** create a direct channel inside `sp_post_message`; creation is only through this `POST` (or a future explicit v2 helper), so posting logic stays one code path.
 
 **Messages**
 
@@ -176,11 +184,11 @@ All endpoints prefixed with `/api`. JSON in, JSON out. Errors are `{ "error": "h
 **Invitations (inbox)**
 
 
-| Method | Path                         | Body / Query                        | Returns                                           | Procedure                   |
-| ------ | ---------------------------- | ----------------------------------- | ------------------------------------------------- | --------------------------- |
-| GET    | `/api/invitations`           | —                                   | `{workspace: [...], channel: [...]}` pending only | SELECT                      |
-| POST   | `/api/invitations/workspace` | `{wsid, sent_time, action: "accept" | "reject"}`                                        | `{ ok: true }`              |
-| POST   | `/api/invitations/channel`   | `{wsid, cname, sent_time, action}`  | `{ ok: true }`                                    | `sp_respond_channel_invite` |
+| Method | Path                         | Body / Query | Returns | Procedure |
+| ------ | ---------------------------- | ------------ | ------- | --------- |
+| GET    | `/api/invitations`           | — | `{workspace: [...], channel: [...]}` pending only | SELECT |
+| POST   | `/api/invitations/workspace` | JSON object with keys `wsid`, `sent_time`, and `action` where `action` is the string `accept` or `reject` | `{ ok: true }` | `sp_respond_workspace_invite` |
+| POST   | `/api/invitations/channel`   | JSON object with keys `wsid`, `cname`, `sent_time`, and `action` (`accept` or `reject`) | `{ ok: true }` | `sp_respond_channel_invite` |
 
 
 **Search**
@@ -191,8 +199,7 @@ All endpoints prefixed with `/api`. JSON in, JSON out. Errors are `{ "error": "h
 | GET    | `/api/search/messages` | `?q=&wsid=&limit=50` | `[{mid, wsid, cname, uid, username, content, sent_time}]` | SELECT (uses access-control join) |
 
 
-`q` uses `ILIKE '%q%'`. Index hint: `pg_trgm` already enabled in `init_db.sql`, so a GIN index on `Message.content` would make this fast if the dataset grew. For demo it's optional.  
-When wsid = none, means search in all workspaces this user can access to, otherwise just search the certain workspace.
+`q` uses `ILIKE '%q%'`. **`wsid` is required**; if missing, respond `400` with a clear error. Index hint: `pg_trgm` is enabled in `init_db.sql`; a GIN index on `Message.content` is optional for larger datasets.
 
 **Misc**
 
@@ -209,28 +216,30 @@ When wsid = none, means search in all workspaces this user can access to, otherw
 
 Each procedure does its own authorization check and raises `EXCEPTION` on violation. The Flask layer translates those into HTTP 403/400. All procedures take `_caller_uid` as the first argument so the DB can see who is calling.
 
+**Direct channels — posting while invite is pending (locked):** For `type = 'direct'`, until the invitee has **accepted** their `ChannelAccess` row, **only the DM initiator** (the user who called `sp_create_direct_channel`) may call `sp_post_message` for that channel. After acceptance, both accepted members follow the normal rule below.
 
 | Name                          | Args                                            | Effect                                                                          | Auth check                                                                              |
 | ----------------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `sp_create_workspace`         | `(_caller_uid, wsname, description)`            | INSERT Workspace WorkspaceAccess self-row Admins self-row                       | caller exists                                                                           |
-| `sp_invite_to_workspace`      | `(_caller_uid, wsid, invitee_email)`            | INSERT WorkspaceAccess pending                                                  | caller is admin OR accepted member (per our spec interpretation)                        |
-| `sp_respond_workspace_invite` | `(_caller_uid, wsid, sent_time, action)`        | UPDATE row to accepted/rejected, set updatetime                                 | caller's email matches the row                                                          |
-| `sp_create_public_channel`    | `(_caller_uid, wsid, cname)`                    | INSERT Channel ChannelAccess self-row                                           | caller is accepted member of workspace                                                  |
-| `sp_create_private_channel`   | `(_caller_uid, wsid, cname, member_uids[])`     | INSERT Channel ChannelAccess for each member as accepted (or pending — discuss) | caller is admin                                                                         |
-| `sp_create_direct_channel`    | `(_caller_uid, wsid, other_uid)`                | INSERT Channel type='direct' 2 ChannelAccess accepted rows                      | both users are workspace members                                                        |
-| `sp_invite_to_channel`        | `(_caller_uid, wsid, cname, invitee_uid)`       | INSERT ChannelAccess pending                                                    | caller is accepted member of channel; invitee is workspace member (FE may also enforce) |
-| `sp_respond_channel_invite`   | `(_caller_uid, wsid, cname, sent_time, action)` | UPDATE ChannelAccess row                                                        | caller is the invitee                                                                   |
-| `sp_post_message`             | `(_caller_uid, wsid, cname, content)`           | INSERT Message                                                                  | caller is accepted member of channel                                                    |
-| `sp_promote_admin`            | `(_caller_uid, wsid, target_uid)`               | INSERT Admins (ON CONFLICT DO NOTHING)                                          | caller is admin; target is member                                                       |
+| `sp_create_workspace`         | `(_caller_uid, wsname, description)`            | INSERT `Workspace`; insert creator as accepted workspace member and admin per schema | caller exists                                                                           |
+| `sp_invite_to_workspace`      | `(_caller_uid, wsid, invitee_email)`            | INSERT `WorkspaceAccess` pending                                                | **caller is workspace admin**                                                           |
+| `sp_respond_workspace_invite` | `(_caller_uid, wsid, sent_time, action)`        | UPDATE row to accepted/rejected, set `update_time`                              | caller's email matches the invite row                                                   |
+| `sp_create_public_channel`    | `(_caller_uid, wsid, cname)`                    | INSERT `Channel` + `ChannelAccess` self-accepted row for caller                 | caller is accepted workspace member                                                     |
+| `sp_create_private_channel`   | `(_caller_uid, wsid, cname, member_uids[])`     | INSERT `Channel`; caller (admin) accepted; **each** listed `member_uid` gets **pending** `ChannelAccess` from caller | caller is workspace **admin**                                                           |
+| `sp_create_direct_channel`    | `(_caller_uid, wsid, other_uid, cname nullable)` | INSERT `Channel` `type='direct'`; caller **accepted**; `other_uid` row **pending** (inviter = caller) | both UIDs are accepted workspace members; `other_uid != _caller_uid`                  |
+| `sp_invite_to_channel`        | `(_caller_uid, wsid, cname, invitee_uid)`       | INSERT `ChannelAccess` pending                                                  | caller is accepted channel member; invitee is workspace member                         |
+| `sp_respond_channel_invite`   | `(_caller_uid, wsid, cname, sent_time, action)` | UPDATE `ChannelAccess` row                                                      | caller is the invitee                                                                  |
+| `sp_post_message`             | `(_caller_uid, wsid, cname, content)`           | INSERT `Message`                                                                | caller may post: **default** — caller has **accepted** `ChannelAccess` for that channel. **Exception** — direct channel with pending other party: only the **initiator** (`_caller_uid` = inviter on the pending row) may post until resolved |
+| `sp_promote_admin`            | `(_caller_uid, wsid, target_uid)`               | INSERT `Admins` (`ON CONFLICT DO NOTHING`)                                      | caller is admin; target is accepted workspace member                                   |
 
+After a direct-channel invitee **accepts**, both users are **accepted channel members** for posting and history (same rule as other channels).
 
-Files: backend exposes `procedures.sql` (idempotent, runs after `init_db.sql`) and a thin Python wrapper module `backend/app/db/procedures.py` with one function per SP.
+Files: `db/procedures.sql` (idempotent, runs after `init_db.sql`) and a thin Python wrapper **`backend/app/procedures.py`** with one function per SP.
 
 ---
 
 ## 7 Auth & session model
 
-- Login: server verifies bcrypt(plaintext, storedhash). On success writes `session['uid']`. Cookie is httpOnly, signed by Flask, lifetime 7 days.  
+- Login: server verifies password from the request against `User.password_hash`. On success writes `session['uid']`. Cookie is httpOnly, signed by Flask, lifetime 7 days.  
 - Every API endpoint except `/api/auth/{register,login}` requires `session['uid']` set; an `@login_required` decorator handles this and returns 401 otherwise.  
 - CSRF: generate a token at login, send to FE in JSON, FE stores in memory and echoes via `X-CSRF-Token` header on every non-GET. Server compares to `session['csrf_token']`. (Or use flask-wtf's `CSRFProtect`; same idea.)  
 - Logout clears the session.
@@ -242,7 +251,7 @@ The frontend on boot calls `GET /api/auth/me`. If 200, store user in context and
 ## 8 Security checklist (must address in write-up)
 
 1. **SQL injection**: all queries use psycopg2 parameter substitution `cur.execute("... %s ...", (val,))` or `cur.callproc('sp_...', (a,b))`. No f-string interpolation of user input into SQL, ever. Linter rule if possible.
-2. **XSS**: React escapes by default. Markdown rendering (if added) passes through DOMPurify. Server never renders HTML — only JSON.
+2. **XSS**: React escapes plain text by default. **Markdown** (§13): the frontend must use a hardened renderer plus sanitization (e.g. DOMPurify on output, or a restricted Markdown subset). The server never renders HTML — only JSON.
 3. **CSRF**: cookie-based session means CSRF is real. Token-in-header pattern as above.
 4. **Auth bypass**: every read query also filters by the caller's accepted memberships. Don't trust the client to not request a workspace it isn't in.
 5. **Password storage**: bcrypt with werkzeug default rounds. Never logged.
@@ -273,19 +282,19 @@ snickr/
 
 ├── README.md
 
-├── featuredoc.md          (this file)
+├── feature_doc.md         (this file)
 
 ├── docs/                   write-up drafts, diagrams
 
 ├── db/
 
-│   ├── initdb.sql         schema (existing)
+│   ├── init_db.sql         schema (existing)
 
 │   ├── procedures.sql      stored procedures (new)
 
-│   ├── sampledata.sql     test data (existing)
+│   ├── sample_data.sql     test data (existing)
 
-│   └── reset.sh            psql f initdb.sql  procedures.sql  sampledata.sql
+│   └── reset.sh            psql -f init_db.sql, procedures.sql, sample_data.sql
 
 ├── backend/
 
@@ -295,7 +304,7 @@ snickr/
 
 │   └── app/
 
-│       ├── init.py     createapp()
+│       ├── __init__.py     create_app()
 
 │       ├── config.py
 
@@ -393,7 +402,7 @@ Today is 2026-04-29. Submission May 8 (10 days).
 | May 3          | invitations endpoints respond SPs                                                                      | invitations inbox page, accept/reject        |
 | May 4          | search endpoint admin endpoints                                                                        | search page, admin panel, member directory   |
 | May 5          | end-to-end integration day, fix bugs together                                                          | same                                         |
-| May 6          | write-up drafting (split per section 11                                                                | same                                         |
+| May 6          | write-up drafting (split per section 11)                                                                 | same                                         |
 | May 7          | polish, populate sample data, demo rehearsal                                                           | same                                         |
 | May 8          | submission demo                                                                                        | submission demo                              |
 
@@ -402,12 +411,24 @@ Slip allowed: cut features 14-17 (nice-to-have) before cutting required features
 
 ---
 
-## 13 Open questions to resolve in the kickoff meeting
+## 13 Locked product decisions (kickoff)
 
-- Private channel: do non-creator members get added as `accepted` immediately (admin-curated) or as `pending` (must accept)?  - decision: must accept 
-- Direct channel: is it created on first message ("DM Bob" creates the channel implicitly) or is there a "Start DM" button on the workspace page?  - i think DM Bob can create channel implicitly but the other person must accept the invite even if it is a direct channe;
-- Search: workspace-scoped only, or global across all my workspaces by default?  - workspace scope only for now
-- Invitation expiry: do pending invitations older than X days get auto-rejected? (Project 1 query c.4 just lists them; the UI can do the same.)  - no expire so far. But admin can retract invite and send it again
-- Markdown messages: in scope or out? - how difficult is this to implement?
+These are **final for v1**; implement procedures and routes to match. If anything here changes, update this section and notify frontend.
 
-Lock these before backend writes the corresponding procedure.  
+1. **Private channels:** Every non-admin user added via `members` gets **`pending`** `ChannelAccess` until they **accept** (or reject). No auto-accepted members except the creating admin flow defined in §6.
+
+2. **Direct channels — creation (single backend rule):** The client creates a DM by calling `POST /api/workspaces/:wsid/channels` with `{ "type": "direct", "other_uid": ... }` (see §5.2). The server must **not** create a direct channel inside `sp_post_message` so message posting stays one behavioral path.
+
+3. **Direct channels — invites:** The **other** user is **`pending`** until accept; see §6 for `ChannelAccess` rows.
+
+4. **Direct channels — posting while pending:** Only the **DM initiator** may send messages until the invitee **accepts**. After both are accepted, normal “accepted member may post” applies.
+
+5. **Search:** **Workspace-scoped only** for v1: `GET /api/search/messages` **requires** `wsid` (see §5.2).
+
+6. **Workspace invitations:** Only **workspace admins** may invite by email (`sp_invite_to_workspace`).
+
+7. **Invitation expiry / retract:** **No automatic expiry** in v1. **Admin retraction** of a pending workspace invite is **deferred to v2** (no API in v1); an admin may issue a **new** invite row (new `sent_time`) if they need to “re-send.”
+
+8. **Markdown:** **In scope.** `Message.content` may contain Markdown. **Server:** store and return UTF-8 text only (same `content` column and constraints). **Client:** render with a safe Markdown pipeline and sanitization (see §8 XSS).
+
+Lock these before writing the corresponding stored procedures; if a procedure would contradict this list, fix the procedure or update this section first.

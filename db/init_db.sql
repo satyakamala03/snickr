@@ -8,7 +8,7 @@ CREATE TABLE "User" (
     email VARCHAR(255) UNIQUE NOT NULL,
     username VARCHAR(100) UNIQUE NOT NULL,
     nickname VARCHAR(100),
-    password VARCHAR(255) NOT NULL,
+    password_hash VARCHAR(255) NOT NULL,
     join_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -24,7 +24,7 @@ CREATE TABLE Workspace (
 CREATE TABLE Channel (
     cname VARCHAR(100),
     wsid INT REFERENCES Workspace(wsid) ON DELETE CASCADE,
-    type VARCHAR(50),
+    type VARCHAR(50) NOT NULL CHECK (type IN ('public', 'private', 'direct')),
     PRIMARY KEY (cname, wsid)
 );
 
@@ -34,8 +34,8 @@ CREATE TABLE Message (
     cname VARCHAR(100),
     wsid INT,
     uid INT REFERENCES "User"(uid) ON DELETE SET NULL,
-    content TEXT NOT NULL,
-    sent_time TIMESTAMP,
+    content TEXT NOT NULL CHECK (length(trim(content)) > 0),
+    sent_time TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (cname, wsid) REFERENCES Channel(cname, wsid) ON DELETE CASCADE
 );
 
