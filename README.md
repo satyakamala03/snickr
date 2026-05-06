@@ -139,3 +139,16 @@ Push your **`backend`** branch when:
 - You are OK sharing **`pip install -e .`** picking up **`Flask-Session`** (updated `pyproject.toml`).
 
 Commit message example: `feat(backend): session auth, CSRF, auth routes`.
+
+---
+
+## Backend (Step 3): workspaces
+
+Apply **`db/procedures.sql`** when it changes (after **`init_db.sql`**):
+
+```bash
+export DATABASE_URL='postgresql://...'
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f ../db/procedures.sql
+```
+
+Smoke flow (cookie jar + **`X-CSRF-Token`** from login/register/me): **`POST /api/workspaces`** `{ "wsname": "My team", "description": "optional" }` → **`GET /api/workspaces`** → **`GET /api/workspaces/<wsid>`** → **`GET /api/workspaces/<wsid>/members`**.
