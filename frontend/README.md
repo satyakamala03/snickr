@@ -7,7 +7,7 @@ memory so the UI feels alive.
 ## Run
 
 ```bash
-cd snickr-ui
+cd snickr-frontend
 npm install
 npm run dev
 ```
