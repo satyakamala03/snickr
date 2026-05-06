@@ -1,6 +1,7 @@
 """Load configuration from the environment (see `.env.example`)."""
 
 import os
+from datetime import timedelta
 
 
 class Config:
@@ -25,6 +26,12 @@ class Config:
         "true",
         "yes",
     )
+
+    # Server-side session files (see Step 2 — flask-session).
+    SESSION_TYPE = "filesystem"
+    SESSION_USE_SIGNER = True
+    PERMANENT_SESSION_LIFETIME = timedelta(days=7)
+    SESSION_FILE_DIR = os.environ.get("SESSION_FILE_DIR")  # defaults to backend/flask_session in app factory
 
 
 class DevelopmentConfig(Config):

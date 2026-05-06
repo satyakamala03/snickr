@@ -53,7 +53,7 @@ flask --app wsgi:app run --debug
 
 Then open **http://127.0.0.1:5000/api/docs** (Swagger) and **http://127.0.0.1:5000/api/health** (JSON).
 
-**Cookies / CORS (dev):** The Vite app (e.g. `http://localhost:5173`) must be listed in `CORS_ORIGINS` so the browser may send `fetch(..., { credentials: 'include' })` to Flask. Session cookies themselves are wired in Step 2 (`flask-session`); `config.py` already documents `HttpOnly` / `SameSite` / `Secure` for when you add login.
+**Cookies / CORS (dev):** The Vite app (e.g. `http://localhost:5173`) must be listed in `CORS_ORIGINS` so the browser may send `fetch(..., { credentials: 'include' })` to Flask. Sessions use **`flask-session`** (filesystem under `backend/flask_session/` — gitignored).
 
 **How to review your own work (5 minutes)**
 
@@ -80,3 +80,62 @@ curl -i http://127.0.0.1:5000/api/missing-route
 ```
 
 **OpenAPI maintenance rule:** Whenever you add or change an endpoint under `/api`, update **`backend/openapi.yaml`** in the same PR/commit as the Python route (same spirit as verifying §5.2 in `feature_doc.md`).
+
+---
+
+## Backend (Step 2): auth — how it works
+
+**Pieces**
+
+| File / module | Role |
+|---------------|------|
+| `app/routes/auth.py` | `POST /register`, `/login`, `/logout`, `GET /me` |
+| `app/auth.py` | `@login_required`, CSRF `before_request`, session helpers |
+| `config.py` | `PERMANENT_SESSION_LIFETIME` (7 days), `SESSION_TYPE=filesystem` |
+| `__init__.py` | Initializes **Flask-Session**, registers CSRF hook + auth blueprint |
+
+**End-to-end flow (simple)**
+
+1. **Register or login** → Flask inserts/verifies the user, hashes password with **PBKDF2-SHA256** (`werkzeug.security`), then **`session.clear()`** and stores **`uid`** + **`csrf_token`** server-side (new session id via flask-session).
+2. Browser keeps the **session cookie** (`HttpOnly`, `SameSite=Lax`; use **`Secure` in prod**).
+3. **`GET /api/auth/me`** returns profile fields plus **`csrf_token`** so the SPA can refresh the token after a reload.
+4. Every **mutating** `/api/*` call **`POST`/`PUT`/`PATCH`/`DELETE`** sends **`X-CSRF-Token`** matching the session — **`register`** and **`login`** are exempt.
+
+**How to test**
+
+| Goal | What to do |
+|------|------------|
+| Quick manual | With Flask running and **Postgres + `init_db.sql` applied**, use **`curl -c cookies.txt`** then **`-b cookies.txt`** (see below). Swagger is awkward for cookie + CSRF flows. |
+| Verify CSRF | After login, call **`POST /api/auth/logout`** **without** `X-CSRF-Token` → expect **`403`** `CSRF_FAILED`. Repeat with the header → **`200`**. |
+| Verify auth gate | **`GET /api/auth/me`** without cookies → **`401`**. |
+
+**`curl` cookie jar (recommended)**
+
+```bash
+# 1) Register (writes session cookie + returns csrf_token)
+RESP=$(curl -sS -c cookies.txt -b cookies.txt -X POST http://127.0.0.1:5000/api/auth/register \
+  -H "Content-Type: application/json" \
+  -d '{"email":"alice@example.com","username":"alice","password":"secret"}')
+echo "$RESP" | jq .
+TOKEN=$(echo "$RESP" | jq -r '.csrf_token')
+
+# 2) Who am I?
+curl -sS -b cookies.txt http://127.0.0.1:5000/api/auth/me | jq .
+
+# 3) Log out (needs CSRF header)
+curl -sS -b cookies.txt -c cookies.txt -X POST http://127.0.0.1:5000/api/auth/logout \
+  -H "Content-Type: application/json" \
+  -H "X-CSRF-Token: $TOKEN" | jq .
+```
+
+Use a **fresh email/username** on repeat runs, or **`DROP`/truncate users** in dev.
+
+**When to push to GitHub**
+
+Push your **`backend`** branch when:
+
+- Register/login/logout/me behave as above against your real DB.
+- **`backend/openapi.yaml`** and **`feature_doc.md`** §5.2/§7 match the responses (including **`csrf_token`**).
+- You are OK sharing **`pip install -e .`** picking up **`Flask-Session`** (updated `pyproject.toml`).
+
+Commit message example: `feat(backend): session auth, CSRF, auth routes`.

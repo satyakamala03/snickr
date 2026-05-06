@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 from psycopg2 import pool
@@ -30,6 +31,23 @@ def init_app(app: Flask) -> None:
 
 def get_pool() -> pool.SimpleConnectionPool | None:
     return _pool
+
+
+@contextmanager
+def connection():
+    """Yield a pooled connection with commit/rollback on success/failure."""
+    p = get_pool()
+    if p is None:
+        raise RuntimeError("DATABASE_URL is not configured.")
+    conn = p.getconn()
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        p.putconn(conn)
 
 
 def ping_db() -> bool:

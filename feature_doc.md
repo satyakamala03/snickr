@@ -136,10 +136,10 @@ All endpoints prefixed with `/api`. JSON in, JSON out. Errors are `{ "error": "h
 
 | Method | Path                 | Body                                     | Returns                                     | Notes               |
 | ------ | -------------------- | ---------------------------------------- | ------------------------------------------- | ------------------- |
-| POST   | `/api/auth/register` | `{email, username, nickname?, password}` | `{ uid, username }`                         | also logs in; `password` is hashed into `User.password_hash` only |
-| POST   | `/api/auth/login`    | `{username_or_email, password}`          | `{ uid, username }`                         | sets session cookie |
-| POST   | `/api/auth/logout`   | —                                        | `{ ok: true }`                              | clears session      |
-| GET    | `/api/auth/me`       | —                                        | `{ uid, username, nickname, email }` or 401 | used by FE on boot  |
+| POST   | `/api/auth/register` | `{email, username, nickname?, password}` | `{ uid, username, csrf_token }`             | also logs in; `password` is hashed into `User.password_hash` only |
+| POST   | `/api/auth/login`    | `{username_or_email, password}`          | `{ uid, username, csrf_token }`           | sets session cookie |
+| POST   | `/api/auth/logout`   | —                                        | `{ ok: true }`                              | clears session; requires session cookie + `X-CSRF-Token` (§7) |
+| GET    | `/api/auth/me`       | —                                        | `{ uid, username, nickname, email, csrf_token }` or 401 | FE on boot; refresh CSRF after reload |
 
 
 **Workspaces**
@@ -240,8 +240,8 @@ Files: `db/procedures.sql` (idempotent, runs after `init_db.sql`) and a thin Pyt
 ## 7 Auth & session model
 
 - Login: server verifies password from the request against `User.password_hash`. On success writes `session['uid']`. Cookie is httpOnly, signed by Flask, lifetime 7 days.  
-- Every API endpoint except `/api/auth/{register,login}` requires `session['uid']` set; an `@login_required` decorator handles this and returns 401 otherwise.  
-- CSRF: generate a token at login, send to FE in JSON, FE stores in memory and echoes via `X-CSRF-Token` header on every non-GET. Server compares to `session['csrf_token']`. (Or use flask-wtf's `CSRFProtect`; same idea.)  
+- Endpoints that require an authenticated user use `@login_required` (`401` without `session['uid']`). **Public (no login)** examples in v1: `/api/auth/register`, `/api/auth/login`, `/api/health`, `/api/docs`, `/api/openapi.yaml`.  
+- CSRF: after login/register (and on each `GET /api/auth/me`), the JSON includes **`csrf_token`**. The client echoes it with header **`X-CSRF-Token`** on **every mutating request** (`POST`, `PUT`, `PATCH`, `DELETE`) under `/api/*`, except **`POST /api/auth/register`** and **`POST /api/auth/login`**. Server compares to `session['csrf_token']`.  
 - Logout clears the session.
 
 The frontend on boot calls `GET /api/auth/me`. If 200, store user in context and skip login redirect; if 401, route to `/login`.

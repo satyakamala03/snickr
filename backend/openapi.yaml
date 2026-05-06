@@ -3,8 +3,12 @@ info:
   title: snickr API
   description: |
     Contract mirrors `feature_doc.md` §5.2. Extend this file whenever you add or change endpoints.
-    **Swagger UI:** same origin `/api/docs` (served by Flask in development).
-  version: 0.1.0
+    **Swagger UI:** http://127.0.0.1:5000/api/docs
+
+    **Auth:** Login/register set a **session cookie** (`flask-session`). Mutating calls under `/api/*`
+    (except register/login) must send **`X-CSRF-Token`** matching the JSON field returned from the last
+    auth response. Swagger “Try it out” does not preserve cookies well — prefer **`curl -c/-b`** below.
+  version: 0.2.0
 
 servers:
   - url: http://127.0.0.1:5000
@@ -14,7 +18,7 @@ tags:
   - name: meta
     description: Service metadata
   - name: auth
-    description: Authentication (Step 2)
+    description: Authentication (session cookie + CSRF header)
   - name: workspaces
     description: Workspaces (later steps)
 
@@ -40,6 +44,68 @@ components:
         db:
           type: boolean
           description: True if DATABASE_URL is set and SELECT 1 succeeds
+
+    RegisterRequest:
+      type: object
+      required: [email, username, password]
+      properties:
+        email:
+          type: string
+          format: email
+        username:
+          type: string
+        nickname:
+          type: string
+          nullable: true
+        password:
+          type: string
+          format: password
+
+    LoginRequest:
+      type: object
+      required: [username_or_email, password]
+      properties:
+        username_or_email:
+          type: string
+        password:
+          type: string
+          format: password
+
+    AuthSessionPayload:
+      type: object
+      required: [uid, username, csrf_token]
+      properties:
+        uid:
+          type: integer
+        username:
+          type: string
+        csrf_token:
+          type: string
+          description: Echo on mutating requests as header X-CSRF-Token
+
+    MeResponse:
+      type: object
+      required: [uid, username, nickname, email, csrf_token]
+      properties:
+        uid:
+          type: integer
+        username:
+          type: string
+        nickname:
+          type: string
+          nullable: true
+        email:
+          type: string
+        csrf_token:
+          type: string
+
+    OkResponse:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+          example: true
 
 paths:
   /api/health:
@@ -81,3 +147,133 @@ paths:
       responses:
         "200":
           description: HTML page embedding Swagger UI
+
+  /api/auth/register:
+    post:
+      tags: [auth]
+      summary: Register and log in
+      description: No CSRF header required. Creates user row and establishes session.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterRequest"
+      responses:
+        "201":
+          description: Created and logged in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthSessionPayload"
+        "400":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "409":
+          description: Duplicate email or username
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "503":
+          description: DATABASE_URL not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /api/auth/login:
+    post:
+      tags: [auth]
+      summary: Log in with username or email
+      description: No CSRF header required.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: Logged in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthSessionPayload"
+        "400":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "401":
+          description: Invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "503":
+          description: DATABASE_URL not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /api/auth/logout:
+    post:
+      tags: [auth]
+      summary: Log out
+      description: Requires session cookie + X-CSRF-Token header.
+      parameters:
+        - in: header
+          name: X-CSRF-Token
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Session cleared
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "401":
+          description: Not logged in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "403":
+          description: Missing/wrong CSRF token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /api/auth/me:
+    get:
+      tags: [auth]
+      summary: Current user
+      description: Requires session cookie only (GET — no CSRF header).
+      responses:
+        "200":
+          description: Authenticated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeResponse"
+        "401":
+          description: Not logged in or user deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "503":
+          description: DATABASE_URL not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"

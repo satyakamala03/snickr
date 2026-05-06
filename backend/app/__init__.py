@@ -5,11 +5,14 @@ from pathlib import Path
 from dotenv import load_dotenv
 from flask import Flask
 from flask_cors import CORS
+from flask_session import Session
 
+from app.auth import register_csrf_protection
 from app.config import get_config_class
 from app.db import init_app as init_db_pool
 from app.json_errors import register_error_handlers
 from app.routes.api import bp as api_bp
+from app.routes.auth import bp as auth_bp
 
 
 def create_app() -> Flask:
@@ -20,6 +23,13 @@ def create_app() -> Flask:
     app = Flask(__name__, instance_relative_config=False)
     config_cls = get_config_class()
     app.config.from_object(config_cls)
+    configured = app.config.get("SESSION_FILE_DIR")
+    session_dir = Path(configured) if configured else (backend_dir / "flask_session")
+    session_dir.mkdir(parents=True, exist_ok=True)
+    app.config["SESSION_FILE_DIR"] = str(session_dir.resolve())
+
+    sess = Session()
+    sess.init_app(app)
 
     CORS(
         app,
@@ -31,7 +41,9 @@ def create_app() -> Flask:
 
     init_db_pool(app)
     register_error_handlers(app)
+    register_csrf_protection(app)
 
     app.register_blueprint(api_bp)
+    app.register_blueprint(auth_bp)
 
     return app
