@@ -8,7 +8,7 @@ info:
     **Auth:** Login/register set a **session cookie** (`flask-session`). Mutating calls under `/api/*`
     (except register/login) must send **`X-CSRF-Token`** matching the JSON field returned from the last
     auth response. Swagger “Try it out” does not preserve cookies well — prefer **`curl -c/-b`** below.
-  version: 0.2.1
+  version: 0.3.0
 
 servers:
   - url: http://127.0.0.1:5000
@@ -20,7 +20,7 @@ tags:
   - name: auth
     description: Authentication (session cookie + CSRF header)
   - name: workspaces
-    description: Workspaces (later steps)
+    description: Workspaces (list, create, detail, members)
 
 components:
   schemas:
@@ -106,6 +106,69 @@ components:
         ok:
           type: boolean
           example: true
+
+    WorkspaceSummary:
+      type: object
+      required: [wsid, wsname, role, joined_at]
+      properties:
+        wsid:
+          type: integer
+        wsname:
+          type: string
+        role:
+          type: string
+          enum: [admin, member]
+        joined_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: ISO 8601; COALESCE(update_time, sent_time) on accepted WorkspaceAccess
+
+    WorkspaceDetail:
+      type: object
+      required: [wsid, wsname, description, role]
+      properties:
+        wsid:
+          type: integer
+        wsname:
+          type: string
+        description:
+          type: string
+          nullable: true
+        role:
+          type: string
+          enum: [admin, member]
+
+    WorkspaceMember:
+      type: object
+      required: [uid, username, nickname, is_admin]
+      properties:
+        uid:
+          type: integer
+        username:
+          type: string
+        nickname:
+          type: string
+          nullable: true
+        is_admin:
+          type: boolean
+
+    CreateWorkspaceRequest:
+      type: object
+      required: [wsname]
+      properties:
+        wsname:
+          type: string
+        description:
+          type: string
+          nullable: true
+
+    CreateWorkspaceResponse:
+      type: object
+      required: [wsid]
+      properties:
+        wsid:
+          type: integer
 
 paths:
   /api/health:
@@ -277,6 +340,154 @@ paths:
                 $ref: "#/components/schemas/ApiError"
         "503":
           description: DATABASE_URL not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /api/workspaces:
+    get:
+      tags: [workspaces]
+      summary: List workspaces for current user
+      description: Requires session + accepted WorkspaceAccess. Ordered by wsname ascending.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/WorkspaceSummary"
+        "401":
+          description: Not logged in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "503":
+          description: Database not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+    post:
+      tags: [workspaces]
+      summary: Create workspace
+      description: Requires session cookie + X-CSRF-Token. Runs sp_create_workspace.
+      parameters:
+        - in: header
+          name: X-CSRF-Token
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateWorkspaceRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateWorkspaceResponse"
+        "400":
+          description: Validation or procedure rejection
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "401":
+          description: Not logged in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "403":
+          description: CSRF failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "503":
+          description: Database not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /api/workspaces/{wsid}:
+    get:
+      tags: [workspaces]
+      summary: Workspace detail
+      parameters:
+        - in: path
+          name: wsid
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Caller has accepted membership
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceDetail"
+        "401":
+          description: Not logged in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          description: No access or workspace missing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "503":
+          description: Database not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /api/workspaces/{wsid}/members:
+    get:
+      tags: [workspaces]
+      summary: Workspace members (accepted only)
+      parameters:
+        - in: path
+          name: wsid
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Caller has accepted membership
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/WorkspaceMember"
+        "401":
+          description: Not logged in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          description: No access or workspace missing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "503":
+          description: Database not configured
           content:
             application/json:
               schema:

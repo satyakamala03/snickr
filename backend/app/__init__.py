@@ -13,6 +13,7 @@ from app.db import init_app as init_db_pool
 from app.json_errors import register_error_handlers
 from app.routes.api import bp as api_bp
 from app.routes.auth import bp as auth_bp
+from app.routes.workspaces import bp as workspaces_bp
 
 
 def create_app() -> Flask:
@@ -45,5 +46,6 @@ def create_app() -> Flask:
 
     app.register_blueprint(api_bp)
     app.register_blueprint(auth_bp)
+    app.register_blueprint(workspaces_bp)
 
     return app

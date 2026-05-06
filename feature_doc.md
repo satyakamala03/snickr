@@ -160,6 +160,13 @@ All endpoints prefixed with `/api`. JSON in, JSON out. Errors are `{ "error": "h
 | POST   | `/api/workspaces/:wsid/invitations` | `{invitee_email}`        | `{ ok: true }`                          | `sp_invite_to_workspace` (admin only) |
 | POST   | `/api/workspaces/:wsid/admins`      | `{target_uid}`           | `{ ok: true }`                          | `sp_promote_admin`                   |
 
+**Workspaces — implementation notes (v1 backend):**
+
+- **`joined_at`** on `GET /api/workspaces` is **`COALESCE(WorkspaceAccess.update_time, WorkspaceAccess.sent_time)`** for the caller’s **accepted** membership row.
+- **`role`** is **`"admin"`** if the user appears in **`Admins`** for that workspace, else **`"member"`**.
+- **`POST /api/workspaces`** returns **`201`** with **`{ wsid }`** on success.
+- **`GET /api/workspaces/:wsid`** and **`GET .../members`**: if the caller has **no accepted membership**, respond **`404`** `NOT_FOUND` (same message whether the workspace id exists or not — avoids leaking membership).
+
 Only **workspace admins** may call `POST /api/workspaces/:wsid/invitations`.
 
 **Channels**
