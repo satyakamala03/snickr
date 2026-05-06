@@ -1,0 +1,83 @@
+openapi: 3.0.3
+info:
+  title: snickr API
+  description: |
+    Contract mirrors `feature_doc.md` §5.2. Extend this file whenever you add or change endpoints.
+    **Swagger UI:** same origin `/api/docs` (served by Flask in development).
+  version: 0.1.0
+
+servers:
+  - url: http://127.0.0.1:5000
+    description: Local Flask (default)
+
+tags:
+  - name: meta
+    description: Service metadata
+  - name: auth
+    description: Authentication (Step 2)
+  - name: workspaces
+    description: Workspaces (later steps)
+
+components:
+  schemas:
+    ApiError:
+      type: object
+      required: [error, code]
+      properties:
+        error:
+          type: string
+          description: Human-readable message
+        code:
+          type: string
+          description: Stable machine code (e.g. NOT_FOUND)
+
+    HealthResponse:
+      type: object
+      required: [ok, db]
+      properties:
+        ok:
+          type: boolean
+        db:
+          type: boolean
+          description: True if DATABASE_URL is set and SELECT 1 succeeds
+
+paths:
+  /api/health:
+    get:
+      tags: [meta]
+      summary: Health check
+      description: No authentication. Use to verify the server and optional DB pool.
+      responses:
+        "200":
+          description: Server is up
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+
+  /api/openapi.yaml:
+    get:
+      tags: [meta]
+      summary: OpenAPI document (YAML)
+      responses:
+        "200":
+          description: Raw OpenAPI YAML
+          content:
+            application/yaml:
+              schema:
+                type: string
+        "500":
+          description: File missing on server
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /api/docs:
+    get:
+      tags: [meta]
+      summary: Swagger UI (HTML)
+      description: Browser UI; not for machine clients.
+      responses:
+        "200":
+          description: HTML page embedding Swagger UI
