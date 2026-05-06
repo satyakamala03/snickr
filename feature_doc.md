@@ -134,8 +134,8 @@ All endpoints prefixed with `/api`. JSON in, JSON out. Errors are `{ "error": "h
 
 | Method | Path                 | Body                                     | Returns                                     | Notes               |
 | ------ | -------------------- | ---------------------------------------- | ------------------------------------------- | ------------------- |
-| POST   | `/api/auth/register` | `{email, username, nickname?, password}` | `{ uid, username }`                         | also logs in        |
-| POST   | `/api/auth/login`    | `{username_or_email, password}`          | `{ uid, username }`                         | sets session cookie |
+| POST   | `/api/auth/register` | `{email, username, nickname?, password}` | `{ uid, username, nickname, email, csrf_token }`                         | INSERT User; auto-login        |
+| POST   | `/api/auth/login`    | `{username_or_email, password}`          | `{ uid, username, nickname, email, csrf_token }`                         | SELECT + verify bcrypt; set session cookie |
 | POST   | `/api/auth/logout`   | —                                        | `{ ok: true }`                              | clears session      |
 | GET    | `/api/auth/me`       | —                                        | `{ uid, username, nickname, email }` or 401 | used by FE on boot  |
 
@@ -145,9 +145,9 @@ All endpoints prefixed with `/api`. JSON in, JSON out. Errors are `{ "error": "h
 
 | Method | Path                                | Body / Query             | Returns                                 | Procedure                            |
 | ------ | ----------------------------------- | ------------------------ | --------------------------------------- | ------------------------------------ |
-| GET    | `/api/workspaces`                   | —                        | `[{wsid, wsname, role, joined_at}]`     | SELECT                               |
+| GET    | `/api/workspaces`                   | —                        | `[{wsid, wsname, description?, role, joined_at}]`     | SELECT joined+sorted by wsname asc                               |
 | POST   | `/api/workspaces`                   | `{wsname, description?}` | `{wsid}`                                | `sp_create_workspace`                |
-| GET    | `/api/workspaces/:wsid`             | —                        | `{wsid, wsname, description, role}`     | SELECT (auth gate: must be accepted) |
+| GET    | `/api/workspaces/:wsid`             | —                        | `{wsid, wsname, description?, role}`     | SELECT (auth gate: must be accepted) |
 | GET    | `/api/workspaces/:wsid/members`     | —                        | `[{uid, username, nickname, is_admin}]` | SELECT                               |
 | POST   | `/api/workspaces/:wsid/invitations` | `{invitee_email}`        | `{ ok: true }`                          | `sp_invite_to_workspace`             |
 | POST   | `/api/workspaces/:wsid/admins`      | `{target_uid}`           | `{ ok: true }`                          | `sp_promote_admin`                   |
@@ -158,9 +158,8 @@ All endpoints prefixed with `/api`. JSON in, JSON out. Errors are `{ "error": "h
 
 | Method | Path                                                | Body / Query                     | Returns                                        | Procedure                                                                             |
 | ------ | --------------------------------------------------- | -------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------- |
-| GET    | `/api/workspaces/:wsid/channels`                    | —                                | `[{cname, type, role}]` for channels I can see | SELECT                                                                                |
-| POST   | `/api/workspaces/:wsid/channels`                    | `{cname, type, members?: uid[]}` | `{cname, type}`                                | `sp_create_public_channel` / `sp_create_private_channel` / `sp_create_direct_channel` |
-| GET    | `/api/workspaces/:wsid/channels/:cname`             | —                                | `{cname, type, role}`                          | SELECT (auth gate: accepted member)                                                   |
+| GET    | `/api/workspaces/:wsid/channels`                    | —                                | `[{cname, type}]` for channels I can see | SELECT (only channels caller is accepted in)                                                                                |
+| POST   | `/api/workspaces/:wsid/channels`                    | `{cname, type, members?: uid[]}` | `{cname, type}`                                | `sp_create_public_channel` / `sp_create_private_channel` / `sp_create_direct_channel` |                                               |
 | POST   | `/api/workspaces/:wsid/channels/:cname/invitations` | `{invitee_uid}`                  | `{ ok: true }`                                 | `sp_invite_to_channel`                                                                |
 
 
@@ -178,7 +177,7 @@ All endpoints prefixed with `/api`. JSON in, JSON out. Errors are `{ "error": "h
 
 | Method | Path                         | Body / Query                        | Returns                                           | Procedure                   |
 | ------ | ---------------------------- | ----------------------------------- | ------------------------------------------------- | --------------------------- |
-| GET    | `/api/invitations`           | —                                   | `{workspace: [...], channel: [...]}` pending only | SELECT                      |
+| GET    | `/api/invitations`           | ?include=pending|all (default: pending)                                   | { workspace: [{ wsid, wsname, inviter_username, sent_time, status, update_time? }], channel: [{ wsid, wsname, cname, inviter_username, sent_time, status, update_time? }] } | SELECT                      |
 | POST   | `/api/invitations/workspace` | `{wsid, sent_time, action: "accept" | "reject"}`                                        | `{ ok: true }`              |
 | POST   | `/api/invitations/channel`   | `{wsid, cname, sent_time, action}`  | `{ ok: true }`                                    | `sp_respond_channel_invite` |
 
@@ -188,7 +187,7 @@ All endpoints prefixed with `/api`. JSON in, JSON out. Errors are `{ "error": "h
 
 | Method | Path                   | Query                | Returns                                                   | Procedure                         |
 | ------ | ---------------------- | -------------------- | --------------------------------------------------------- | --------------------------------- |
-| GET    | `/api/search/messages` | `?q=&wsid=&limit=50` | `[{mid, wsid, cname, uid, username, content, sent_time}]` | SELECT (uses access-control join) |
+| GET    | `/api/search/messages` | `?q=&wsid=&limit=50` (wsid omitted = all accessible workspaces) | `[{mid, wsid, cname, uid, username, content, sent_time}]` | SELECT (uses access-control join) |
 
 
 `q` uses `ILIKE '%q%'`. Index hint: `pg_trgm` already enabled in `init_db.sql`, so a GIN index on `Message.content` would make this fast if the dataset grew. For demo it's optional.  
