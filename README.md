@@ -151,4 +151,26 @@ export DATABASE_URL='postgresql://...'
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f ../db/procedures.sql
 ```
 
-Smoke flow (cookie jar + **`X-CSRF-Token`** from login/register/me): **`POST /api/workspaces`** `{ "wsname": "My team", "description": "optional" }` → **`GET /api/workspaces`** → **`GET /api/workspaces/<wsid>`** → **`GET /api/workspaces/<wsid>/members`**.
+Smoke flow (cookie jar + **`X-CSRF-Token`** from login/register/me): **`POST /api/workspaces`** → **`GET /api/workspaces`** → **`GET /api/workspaces/<wsid>`** → **`GET /api/workspaces/<wsid>/members`**.
+
+**macOS note:** GNU **`head -n -1`** is not supported on BSD `head`. Split **`curl -w "\n%{http_code}"`** output with **`sed '$d'`** (body) and **`tail -n 1`** (status code):
+
+```bash
+BASE=http://127.0.0.1:5000
+COOKIE=cookies.txt
+# ... register or login, set TOKEN ...
+
+RAW=$(curl -sS -w $'\n%{http_code}' -b "$COOKIE" -c "$COOKIE" -X POST "$BASE/api/workspaces" \
+  -H "Content-Type: application/json" \
+  -H "X-CSRF-Token: $TOKEN" \
+  -d '{"wsname":"Demo WS","description":"optional"}')
+CODE=$(printf '%s\n' "$RAW" | tail -n 1)
+BODY=$(printf '%s\n' "$RAW" | sed '$d')
+echo "HTTP $CODE"
+echo "$BODY" | jq .
+WSID=$(echo "$BODY" | jq -r '.wsid')
+
+curl -sS -b "$COOKIE" "$BASE/api/workspaces/$WSID/members" | jq .
+```
+
+If **`WSID`** is empty, **`/members`** will 404 — fix the **`BODY`**/`jq` step first, or read **`wsid`** from **`GET /api/workspaces`**.
