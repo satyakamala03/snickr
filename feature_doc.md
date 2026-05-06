@@ -21,7 +21,7 @@ Browser
 Flask app (gunicorn)
 
   ├─ routes/   thin REST handlers
-
+| GET    | /api/workspaces/:wsid/channels/:cname/members         | —          | [{uid, username, nickname, is_owner}]              | sp_list_channel_members    |
   ├─ db.py     psycopg2 connection pool
 
   └─ session   Flask server-side session, signed cookie
@@ -161,7 +161,7 @@ All endpoints prefixed with `/api`. JSON in, JSON out. Errors are `{ "error": "h
 | GET    | `/api/workspaces/:wsid/channels`                    | —                                | `[{cname, type}]` for channels I can see | SELECT (only channels caller is accepted in)                                                                                |
 | POST   | `/api/workspaces/:wsid/channels`                    | `{cname, type, members?: uid[]}` | `{cname, type}`                                | `sp_create_public_channel` / `sp_create_private_channel` / `sp_create_direct_channel` |                                               |
 | POST   | `/api/workspaces/:wsid/channels/:cname/invitations` | `{invitee_uid}`                  | `{ ok: true }`                                 | `sp_invite_to_channel`                                                                |
-
+| GET    | `/api/workspaces/:wsid/channels/:cname/members`         | —          | `[{uid, username, nickname, is_owner}]`             | sp_list_channel_members    |
 
 **Messages**
 
