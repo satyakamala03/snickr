@@ -207,12 +207,21 @@ Only **workspace admins** may call `POST /api/workspaces/:wsid/invitations`.
 **Search**
 
 
-| Method | Path                   | Query                | Returns                                                   | Procedure                         |
-| ------ | ---------------------- | -------------------- | --------------------------------------------------------- | --------------------------------- |
-| GET    | `/api/search/messages` | `?q=&wsid=&limit=50` | `[{mid, wsid, cname, uid, username, content, sent_time}]` | SELECT (uses access-control join) |
+| Method | Path                   | Query                                                                      | Returns                                                   | Procedure                              |
+| ------ | ---------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------- | -------------------------------------- |
+| GET    | `/api/search/messages` | `q` (required), `wsid` (optional), `limit` (optional, default 50, server max enforced) | `[{mid, wsid, cname, uid, username, content, sent_time}]` | SELECT (access-controlled; see below) |
 
 
-`q` uses `ILIKE '%q%'`. **`wsid` is required**; if missing, respond `400` with a clear error. Index hint: `pg_trgm` is enabled in `init_db.sql`; a GIN index on `Message.content` is optional for larger datasets.
+**Search scope**
+
+- **`q`** is required (non-empty after trim); **`400`** if missing or whitespace-only.
+- **`wsid`** is optional:
+  - **Provided:** search only that workspace. Caller must have **accepted** `WorkspaceAccess`; otherwise **`404`** `NOT_FOUND` (same policy as workspace detail — no existence leak).
+  - **Omitted:** search across **all workspaces** where the caller has **accepted** membership (UI: “all workspaces”).
+- Membership for “all workspaces” is **not** stored in the session beyond **`session['uid']`**. The server derives allowed workspaces from **`User`** + **`WorkspaceAccess`** (same model as `GET /api/workspaces`).
+- Each hit includes **`wsid`** so the client can link to `/w/:wsid/:cname`.
+
+`q` matches with `ILIKE '%q%'`. Index hint: `pg_trgm` is enabled in `init_db.sql`; a GIN index on `Message.content` is optional for larger datasets.
 
 **Misc**
 
@@ -437,7 +446,7 @@ These are **final for v1**; implement procedures and routes to match. If anythin
 
 4. **Direct channels — posting while pending:** Only the **DM initiator** may send messages until the invitee **accepts**. After both are accepted, normal “accepted member may post” applies.
 
-5. **Search:** **Workspace-scoped only** for v1: `GET /api/search/messages` **requires** `wsid` (see §5.2).
+5. **Search:** `GET /api/search/messages` takes optional **`wsid`**. With **`wsid`**, scope that workspace only (caller must be accepted member). Without **`wsid`**, scope **all workspaces** where the caller is accepted. Resolve workspaces from **`session['uid']`** via DB joins — **do not** rely on a workspace list cached only in the session cookie (see §5.2 **Search scope**).
 
 6. **Workspace invitations:** Only **workspace admins** may invite by email (`sp_invite_to_workspace`).
 
