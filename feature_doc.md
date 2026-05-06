@@ -136,8 +136,8 @@ All endpoints prefixed with `/api`. JSON in, JSON out. Errors are `{ "error": "h
 
 | Method | Path                 | Body                                     | Returns                                     | Notes               |
 | ------ | -------------------- | ---------------------------------------- | ------------------------------------------- | ------------------- |
-| POST   | `/api/auth/register` | `{email, username, nickname?, password}` | `{ uid, username, csrf_token }`             | also logs in; `password` is hashed into `User.password_hash` only |
-| POST   | `/api/auth/login`    | `{username_or_email, password}`          | `{ uid, username, csrf_token }`           | sets session cookie |
+| POST   | `/api/auth/register` | `{email, username, nickname?, password}` | `{ uid, username, csrf_token }`             | also logs in; `password` is hashed into `User.password_hash` only (PBKDF2-SHA256 via Werkzeug — see §2) |
+| POST   | `/api/auth/login`    | `{username_or_email, password}`          | `{ uid, username, csrf_token }`           | verifies hash with `check_password_hash`; sets session cookie |
 | POST   | `/api/auth/logout`   | —                                        | `{ ok: true }`                              | clears session; requires session cookie + `X-CSRF-Token` (§7) |
 | GET    | `/api/auth/me`       | —                                        | `{ uid, username, nickname, email, csrf_token }` or 401 | FE on boot; refresh CSRF after reload |
 
@@ -147,15 +147,17 @@ All endpoints prefixed with `/api`. JSON in, JSON out. Errors are `{ "error": "h
 - **`POST /api/auth/register`**, **`POST /api/auth/login`**, and **`GET /api/auth/me`** return **`503`** with `SERVICE_UNAVAILABLE` if the database pool is not configured (no `DATABASE_URL`).
 - **`POST /api/auth/logout`**: CSRF runs in **`before_request`** **before** `@login_required`. No useful session → **`403`** `CSRF_FAILED` (including callers who sent **no** cookie — see **`openapi.yaml`**). Valid session but missing/wrong **`X-CSRF-Token`** → **`403`**. Valid cookie + valid CSRF + **`session['uid']`** → **`200`** `{ ok: true }`. If CSRF passes but **`uid`** is absent → **`401`** `UNAUTHORIZED` (unexpected for normal clients).
 
+**Note (team discussion):** Returning **`nickname`** and **`email`** from **`register`** / **`login`** as well would avoid an extra **`/me`** round-trip; current v1 backend omits them on those two responses—extend OpenAPI + handlers together if the frontend wants parity with that idea.
+
 
 **Workspaces**
 
 
 | Method | Path                                | Body / Query             | Returns                                 | Procedure                            |
 | ------ | ----------------------------------- | ------------------------ | --------------------------------------- | ------------------------------------ |
-| GET    | `/api/workspaces`                   | —                        | `[{wsid, wsname, role, joined_at}]`     | SELECT                               |
+| GET    | `/api/workspaces`                   | —                        | `[{wsid, wsname, role, joined_at}]`     | SELECT; sorted by **`wsname`** ascending (`joined_at` per implementation notes below). Optional **`description`** on each row can be added later if the dashboard needs it without calling detail per workspace.                               |
 | POST   | `/api/workspaces`                   | `{wsname, description?}` | `{wsid}`                                | `sp_create_workspace`                |
-| GET    | `/api/workspaces/:wsid`             | —                        | `{wsid, wsname, description, role}`     | SELECT (auth gate: must be accepted) |
+| GET    | `/api/workspaces/:wsid`             | —                        | `{wsid, wsname, description?, role}`     | SELECT (auth gate: must be accepted) |
 | GET    | `/api/workspaces/:wsid/members`     | —                        | `[{uid, username, nickname, is_admin}]` | SELECT                               |
 | POST   | `/api/workspaces/:wsid/invitations` | `{invitee_email}`        | `{ ok: true }`                          | `sp_invite_to_workspace` (admin only) |
 | POST   | `/api/workspaces/:wsid/admins`      | `{target_uid}`           | `{ ok: true }`                          | `sp_promote_admin`                   |
@@ -202,6 +204,8 @@ Only **workspace admins** may call `POST /api/workspaces/:wsid/invitations`.
 | GET    | `/api/invitations`           | — | `{workspace: [...], channel: [...]}` pending only | SELECT |
 | POST   | `/api/invitations/workspace` | JSON object with keys `wsid`, `sent_time`, and `action` where `action` is the string `accept` or `reject` | `{ ok: true }` | `sp_respond_workspace_invite` |
 | POST   | `/api/invitations/channel`   | JSON object with keys `wsid`, `cname`, `sent_time`, and `action` (`accept` or `reject`) | `{ ok: true }` | `sp_respond_channel_invite` |
+
+**Note (from main-branch draft):** A query flag such as **`include=pending|all`** and richer invite objects (e.g. **`wsname`**, **`inviter_username`**) may be added when implementing the inbox UI—keep payloads backward-compatible when you extend them.
 
 
 **Search**
