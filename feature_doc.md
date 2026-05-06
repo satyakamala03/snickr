@@ -56,7 +56,7 @@ Two repos or one monorepo, doesn't matter. Recommended single repo `snickr/` wit
 | DB driver          | psycopg2-binary                                                   | use a `psycopg2.pool.SimpleConnectionPool`                                   |
 | Session            | Flask server-side session via `flask-session` (filesystem in dev) | `SESSION_COOKIE_HTTPONLY=True`, `SAMESITE=Lax`, `SECURE` only in prod        |
 | CSRF               | flask-wtf or hand-rolled token in cookie header                   | required because cookie auth                                                 |
-| Password           | `bcrypt` via `werkzeug.security.generate_password_hash`           | `pbkdf2:sha256:600000` is fine                                               |
+| Password           | `werkzeug.security.generate_password_hash`                      | v1 backend uses **`method='pbkdf2:sha256'`**; switching to bcrypt/scrypt is a doc + code change together |
 | DB                 | PostgreSQL 15                                                     | dev: shared Neon free tier; demo: local                                      |
 | Lint/format        | eslint prettier (FE), black ruff (BE)                             | non-negotiable, saves merge pain                                             |
 
@@ -72,7 +72,7 @@ Locked-in changes in `init_db.sql` (do not change without updating this doc):
 - `Channel.type` is `NOT NULL` with `CHECK (type IN ('public','private','direct'))`
 - `Message.sent_time` is `NOT NULL` with `DEFAULT CURRENT_TIMESTAMP`
 - `Message.content` is `NOT NULL` with `CHECK (length(trim(content)) > 0)` (non-empty after trim)
-- `User.password_hash` stores **only** the password hash (e.g. werkzeug/bcrypt); never store plaintext passwords
+- `User.password_hash` stores **only** the password hash (v1: **PBKDF2-SHA256** via Werkzeug); never store plaintext passwords
 
 UI / API convention:
 
@@ -140,6 +140,12 @@ All endpoints prefixed with `/api`. JSON in, JSON out. Errors are `{ "error": "h
 | POST   | `/api/auth/login`    | `{username_or_email, password}`          | `{ uid, username, csrf_token }`           | sets session cookie |
 | POST   | `/api/auth/logout`   | —                                        | `{ ok: true }`                              | clears session; requires session cookie + `X-CSRF-Token` (§7) |
 | GET    | `/api/auth/me`       | —                                        | `{ uid, username, nickname, email, csrf_token }` or 401 | FE on boot; refresh CSRF after reload |
+
+**Auth — HTTP behavior (implementation detail, matches backend + `openapi.yaml`):**
+
+- **`POST /api/auth/register`** returns **`201 Created`** on success.
+- **`POST /api/auth/register`**, **`POST /api/auth/login`**, and **`GET /api/auth/me`** return **`503`** with `SERVICE_UNAVAILABLE` if the database pool is not configured (no `DATABASE_URL`).
+- **`POST /api/auth/logout`**: CSRF runs in **`before_request`** **before** `@login_required`. No useful session → **`403`** `CSRF_FAILED` (including callers who sent **no** cookie — see **`openapi.yaml`**). Valid session but missing/wrong **`X-CSRF-Token`** → **`403`**. Valid cookie + valid CSRF + **`session['uid']`** → **`200`** `{ ok: true }`. If CSRF passes but **`uid`** is absent → **`401`** `UNAUTHORIZED` (unexpected for normal clients).
 
 
 **Workspaces**
@@ -242,9 +248,10 @@ Files: `db/procedures.sql` (idempotent, runs after `init_db.sql`) and a thin Pyt
 - Login: server verifies password from the request against `User.password_hash`. On success writes `session['uid']`. Cookie is httpOnly, signed by Flask, lifetime 7 days.  
 - Endpoints that require an authenticated user use `@login_required` (`401` without `session['uid']`). **Public (no login)** examples in v1: `/api/auth/register`, `/api/auth/login`, `/api/health`, `/api/docs`, `/api/openapi.yaml`.  
 - CSRF: after login/register (and on each `GET /api/auth/me`), the JSON includes **`csrf_token`**. The client echoes it with header **`X-CSRF-Token`** on **every mutating request** (`POST`, `PUT`, `PATCH`, `DELETE`) under `/api/*`, except **`POST /api/auth/register`** and **`POST /api/auth/login`**. Server compares to `session['csrf_token']`.  
+- **Middleware order:** CSRF runs **before** view-specific auth. See §5.2 note on **`POST /api/auth/logout`** when unauthenticated (`403` vs `401`).
 - Logout clears the session.
 
-The frontend on boot calls `GET /api/auth/me`. If 200, store user in context and skip login redirect; if 401, route to `/login`.
+The frontend on boot calls `GET /api/auth/me`. If 200, store user in context and skip login redirect; if **401** (or **503** if the API cannot reach the DB), route accordingly (login vs error).
 
 ---
 
@@ -254,8 +261,8 @@ The frontend on boot calls `GET /api/auth/me`. If 200, store user in context and
 2. **XSS**: React escapes plain text by default. **Markdown** (§13): the frontend must use a hardened renderer plus sanitization (e.g. DOMPurify on output, or a restricted Markdown subset). The server never renders HTML — only JSON.
 3. **CSRF**: cookie-based session means CSRF is real. Token-in-header pattern as above.
 4. **Auth bypass**: every read query also filters by the caller's accepted memberships. Don't trust the client to not request a workspace it isn't in.
-5. **Password storage**: bcrypt with werkzeug default rounds. Never logged.
-6. **Session fixation**: regenerate session id on login.
+5. **Password storage**: Werkzeug **`generate_password_hash(..., method='pbkdf2:sha256')`** into `User.password_hash`; verify with **`check_password_hash`**. Never log plaintext passwords.
+6. **Session fixation**: on login/register success the backend **`session.clear()`** then sets **`uid`** and a fresh **`csrf_token`**; **flask-session** issues a new server-side session id so the browser cookie points at a new session store entry.
 7. **Rate limiting**: skip for v1; mention as future work.
 
 ---

@@ -8,7 +8,7 @@ info:
     **Auth:** Login/register set a **session cookie** (`flask-session`). Mutating calls under `/api/*`
     (except register/login) must send **`X-CSRF-Token`** matching the JSON field returned from the last
     auth response. Swagger “Try it out” does not preserve cookies well — prefer **`curl -c/-b`** below.
-  version: 0.2.0
+  version: 0.2.1
 
 servers:
   - url: http://127.0.0.1:5000
@@ -226,7 +226,11 @@ paths:
     post:
       tags: [auth]
       summary: Log out
-      description: Requires session cookie + X-CSRF-Token header.
+      description: |
+        Requires session cookie + **`X-CSRF-Token`** matching `session['csrf_token']`.
+
+        **Order of checks:** CSRF runs in `before_request` **before** the login check. Callers **without any session**
+        typically receive **`403`** `CSRF_FAILED` (no token in session), **not** **`401`** — use **`401`** when you know the error is missing/expired auth after CSRF would pass.
       parameters:
         - in: header
           name: X-CSRF-Token
@@ -247,7 +251,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApiError"
         "403":
-          description: Missing/wrong CSRF token
+          description: Missing/wrong CSRF token (includes anonymous POST — no session token yet)
           content:
             application/json:
               schema:
