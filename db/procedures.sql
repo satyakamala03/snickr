@@ -1,6 +1,25 @@
 -- Stored procedures for snickr (run after init_db.sql).
 -- Implement incrementally; keep definitions idempotent where practical (CREATE OR REPLACE).
 
+-- Existing DBs: channel creator for UI `is_owner` (distinct from self-joined public members).
+ALTER TABLE Channel ADD COLUMN IF NOT EXISTS created_by_uid INT REFERENCES "User"(uid);
+
+UPDATE Channel ch
+SET created_by_uid = sub.uid
+FROM (
+    SELECT DISTINCT ON (ca.wsid, ca.cname)
+        ca.wsid,
+        ca.cname,
+        ca.invitee_id AS uid
+    FROM ChannelAccess ca
+    WHERE ca.inviter_id = ca.invitee_id
+      AND ca.status = 'accepted'
+    ORDER BY ca.wsid ASC, ca.cname ASC, ca.sent_time ASC NULLS LAST, ca.invitee_id ASC
+) sub
+WHERE ch.wsid = sub.wsid
+  AND ch.cname = sub.cname
+  AND ch.created_by_uid IS NULL;
+
 -- Creates a workspace, adds creator as accepted member (WorkspaceAccess), first admin (Admins),
 -- and default public channel `general` with creator self-accepted ChannelAccess.
 -- grantor_id = admin_id (creator self-grants) for a clear audit trail.
@@ -55,8 +74,8 @@ BEGIN
     INSERT INTO Admins (admin_id, wsid, grantor_id, sent_time)
     VALUES (_caller_uid, new_wsid, _caller_uid, ts);
 
-    INSERT INTO Channel (cname, wsid, type)
-    VALUES ('general', new_wsid, 'public');
+    INSERT INTO Channel (cname, wsid, type, created_by_uid)
+    VALUES ('general', new_wsid, 'public', _caller_uid);
 
     INSERT INTO ChannelAccess (
         inviter_id, invitee_id, cname, wsid, sent_time, status, update_time
@@ -101,8 +120,8 @@ BEGIN
 
         ts := CURRENT_TIMESTAMP;
 
-        INSERT INTO Channel (cname, wsid, type)
-        VALUES ('general', rw.wsid, 'public');
+        INSERT INTO Channel (cname, wsid, type, created_by_uid)
+        VALUES ('general', rw.wsid, 'public', creator_uid);
 
         INSERT INTO ChannelAccess (
             inviter_id, invitee_id, cname, wsid, sent_time, status, update_time
@@ -220,70 +239,8 @@ BEGIN
             USING ERRCODE = 'P0001';
     END IF;
 
-    -- Joining a workspace must include public channels (e.g. #general): sp_post_message
-    -- requires accepted ChannelAccess, which sp_create_workspace only grants to the creator.
-    IF act = 'accept' THEN
-        INSERT INTO ChannelAccess (
-            inviter_id, invitee_id, cname, wsid, sent_time, status, update_time
-        )
-        SELECT
-            _caller_uid,
-            _caller_uid,
-            ch.cname,
-            ch.wsid,
-            ts,
-            'accepted',
-            ts
-        FROM Channel ch
-        WHERE ch.wsid = _wsid
-          AND ch.type = 'public'
-          AND NOT EXISTS (
-              SELECT 1
-              FROM ChannelAccess ca
-              WHERE ca.wsid = ch.wsid
-                AND ca.cname = ch.cname
-                AND ca.invitee_id = _caller_uid
-                AND ca.status = 'accepted'
-          );
-    END IF;
-END;
-$$ LANGUAGE plpgsql;
-
-
--- One-time / occasional backfill: members with accepted WorkspaceAccess but no accepted
--- ChannelAccess on a public channel (pre-fix invites). Safe to run repeatedly.
-CREATE OR REPLACE FUNCTION sp_backfill_public_channel_access_for_workspace_members()
-RETURNS INTEGER AS $$
-DECLARE
-    inserted INT := 0;
-    ts TIMESTAMP := CURRENT_TIMESTAMP;
-BEGIN
-    INSERT INTO ChannelAccess (
-        inviter_id, invitee_id, cname, wsid, sent_time, status, update_time
-    )
-    SELECT
-        u.uid,
-        u.uid,
-        ch.cname,
-        ch.wsid,
-        ts,
-        'accepted',
-        ts
-    FROM WorkspaceAccess wa
-    JOIN "User" u ON lower(trim(u.email)) = lower(trim(wa.invitee_email))
-    JOIN Channel ch ON ch.wsid = wa.wsid AND ch.type = 'public'
-    WHERE wa.status = 'accepted'
-      AND NOT EXISTS (
-          SELECT 1
-          FROM ChannelAccess ca
-          WHERE ca.wsid = ch.wsid
-            AND ca.cname = ch.cname
-            AND ca.invitee_id = u.uid
-            AND ca.status = 'accepted'
-      );
-
-    GET DIAGNOSTICS inserted = ROW_COUNT;
-    RETURN inserted;
+    -- Public channels are opt-in: accepted workspace members see them in the channel list but must
+    -- call sp_join_public_channel (POST .../channels/:cname/join) before reading/posting/member list.
 END;
 $$ LANGUAGE plpgsql;
 
@@ -375,8 +332,64 @@ BEGIN
             USING ERRCODE = 'P0001';
     END IF;
 
-    INSERT INTO Channel (cname, wsid, type)
-    VALUES (canon, _wsid, 'public');
+    INSERT INTO Channel (cname, wsid, type, created_by_uid)
+    VALUES (canon, _wsid, 'public', _caller_uid);
+
+    INSERT INTO ChannelAccess (
+        inviter_id, invitee_id, cname, wsid, sent_time, status, update_time
+    )
+    VALUES (_caller_uid, _caller_uid, canon, _wsid, ts, 'accepted', ts);
+END;
+$$ LANGUAGE plpgsql;
+
+
+-- Self-join a public channel (insert accepted ChannelAccess). Idempotent if already a member.
+CREATE OR REPLACE FUNCTION sp_join_public_channel(
+    _caller_uid INT,
+    _wsid INT,
+    _cname TEXT
+) RETURNS VOID AS $$
+DECLARE
+    canon TEXT;
+    ch_type TEXT;
+    ts TIMESTAMP := CURRENT_TIMESTAMP;
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM WorkspaceAccess wa
+        JOIN "User" u ON lower(trim(u.email)) = lower(trim(wa.invitee_email))
+        WHERE wa.wsid = _wsid
+          AND wa.status = 'accepted'
+          AND u.uid = _caller_uid
+    ) THEN
+        RAISE EXCEPTION 'not an accepted workspace member'
+            USING ERRCODE = 'P0001';
+    END IF;
+
+    SELECT ch.cname, ch.type INTO canon, ch_type
+    FROM Channel ch
+    WHERE ch.wsid = _wsid
+      AND lower(trim(ch.cname)) = lower(trim(left(trim(coalesce(_cname, '')), 100)));
+
+    IF canon IS NULL THEN
+        RAISE EXCEPTION 'channel not found'
+            USING ERRCODE = 'P0001';
+    END IF;
+
+    IF ch_type <> 'public' THEN
+        RAISE EXCEPTION 'only public channels can be joined this way'
+            USING ERRCODE = 'P0001';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM ChannelAccess ca
+        WHERE ca.cname = canon
+          AND ca.wsid = _wsid
+          AND ca.invitee_id = _caller_uid
+          AND ca.status = 'accepted'
+    ) THEN
+        RETURN;
+    END IF;
 
     INSERT INTO ChannelAccess (
         inviter_id, invitee_id, cname, wsid, sent_time, status, update_time
@@ -425,8 +438,8 @@ BEGIN
             USING ERRCODE = 'P0001';
     END IF;
 
-    INSERT INTO Channel (cname, wsid, type)
-    VALUES (canon, _wsid, 'private');
+    INSERT INTO Channel (cname, wsid, type, created_by_uid)
+    VALUES (canon, _wsid, 'private', _caller_uid);
 
     INSERT INTO ChannelAccess (
         inviter_id, invitee_id, cname, wsid, sent_time, status, update_time
@@ -543,8 +556,8 @@ BEGIN
         final_cname := canon;
     END IF;
 
-    INSERT INTO Channel (cname, wsid, type)
-    VALUES (final_cname, _wsid, 'direct');
+    INSERT INTO Channel (cname, wsid, type, created_by_uid)
+    VALUES (final_cname, _wsid, 'direct', _caller_uid);
 
     INSERT INTO ChannelAccess (
         inviter_id, invitee_id, cname, wsid, sent_time, status, update_time
@@ -616,12 +629,10 @@ BEGIN
                 WHERE a.wsid = _wsid AND a.admin_id = _caller_uid
             )
             OR EXISTS (
-                SELECT 1 FROM ChannelAccess ca
-                WHERE ca.cname = canon
-                  AND ca.wsid = _wsid
-                  AND ca.inviter_id = ca.invitee_id
-                  AND ca.invitee_id = _caller_uid
-                  AND ca.status = 'accepted'
+                SELECT 1 FROM Channel ch
+                WHERE ch.cname = canon
+                  AND ch.wsid = _wsid
+                  AND ch.created_by_uid = _caller_uid
             )
         ) THEN
             RAISE EXCEPTION
@@ -720,11 +731,9 @@ END;
 $$ LANGUAGE plpgsql;
 
 
--- Lists channel participants for UI. Caller must be an accepted workspace member and must be allowed to see
--- the channel (public: any workspace member; private/direct: accepted ChannelAccess).
--- Public channels: all accepted workspace members are listed (effective membership).
--- Private/direct: accepted invitees only (DISTINCT ON uid).
--- is_owner: true when the user has the creator bootstrap row (inviter_id = invitee_id = uid, accepted).
+-- Lists channel participants for UI. Caller must be an accepted workspace member with accepted
+-- ChannelAccess for this channel (all types, including public).
+-- is_owner: true only when uid = Channel.created_by_uid (creator — not people who self-joined public channels).
 CREATE OR REPLACE FUNCTION sp_list_channel_members(
     _caller_uid INT,
     _wsid INT,
@@ -732,7 +741,6 @@ CREATE OR REPLACE FUNCTION sp_list_channel_members(
 ) RETURNS TABLE(out_uid INT, out_username TEXT, out_nickname TEXT, out_is_owner BOOLEAN) AS $$
 DECLARE
     canon TEXT;
-    ch_type TEXT;
 BEGIN
     IF trim(coalesce(_cname, '')) = '' THEN
         RAISE EXCEPTION 'channel name is required'
@@ -751,7 +759,7 @@ BEGIN
             USING ERRCODE = 'P0001';
     END IF;
 
-    SELECT ch.cname, ch.type INTO canon, ch_type
+    SELECT ch.cname INTO canon
     FROM Channel ch
     WHERE ch.wsid = _wsid
       AND lower(trim(ch.cname)) = lower(trim(left(trim(_cname), 100)));
@@ -761,40 +769,15 @@ BEGIN
             USING ERRCODE = 'P0001';
     END IF;
 
-    IF NOT (
-        ch_type = 'public'
-        OR EXISTS (
-            SELECT 1 FROM ChannelAccess ca
-            WHERE ca.cname = canon
-              AND ca.wsid = _wsid
-              AND ca.invitee_id = _caller_uid
-              AND ca.status = 'accepted'
-        )
+    IF NOT EXISTS (
+        SELECT 1 FROM ChannelAccess ca
+        WHERE ca.cname = canon
+          AND ca.wsid = _wsid
+          AND ca.invitee_id = _caller_uid
+          AND ca.status = 'accepted'
     ) THEN
         RAISE EXCEPTION 'not allowed to view channel members'
             USING ERRCODE = 'P0001';
-    END IF;
-
-    IF ch_type = 'public' THEN
-        RETURN QUERY
-        SELECT
-            u.uid::INT,
-            u.username::TEXT,
-            u.nickname::TEXT,
-            EXISTS (
-                SELECT 1 FROM ChannelAccess cao
-                WHERE cao.cname = canon
-                  AND cao.wsid = _wsid
-                  AND cao.inviter_id = cao.invitee_id
-                  AND cao.invitee_id = u.uid
-                  AND cao.status = 'accepted'
-            )::BOOLEAN
-        FROM WorkspaceAccess wa
-        JOIN "User" u ON lower(trim(u.email)) = lower(trim(wa.invitee_email))
-        WHERE wa.wsid = _wsid
-          AND wa.status = 'accepted'
-        ORDER BY u.username ASC;
-        RETURN;
     END IF;
 
     RETURN QUERY
@@ -802,18 +785,14 @@ BEGIN
         u.uid::INT,
         u.username::TEXT,
         u.nickname::TEXT,
-        EXISTS (
-            SELECT 1 FROM ChannelAccess cao
-            WHERE cao.cname = canon
-              AND cao.wsid = _wsid
-              AND cao.inviter_id = cao.invitee_id
-              AND cao.invitee_id = u.uid
-              AND cao.status = 'accepted'
-        )::BOOLEAN
-    FROM ChannelAccess ca
+        (ch.created_by_uid IS NOT NULL AND u.uid = ch.created_by_uid)::BOOLEAN
+    FROM Channel ch
+    JOIN ChannelAccess ca
+      ON ca.cname = ch.cname
+     AND ca.wsid = ch.wsid
     JOIN "User" u ON u.uid = ca.invitee_id
-    WHERE ca.cname = canon
-      AND ca.wsid = _wsid
+    WHERE ch.wsid = _wsid
+      AND ch.cname = canon
       AND ca.status = 'accepted'
     ORDER BY u.uid ASC, u.username ASC;
 END;
