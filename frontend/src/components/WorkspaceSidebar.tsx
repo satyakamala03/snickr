@@ -109,7 +109,7 @@ export function WorkspaceSidebar() {
     setCreating(true);
     try {
       await api.createChannel(wsid, cname.trim(), chType);
-      reload();
+      await reload();
       closeChModal();
       navigate(`/w/${wsid}/${cname.trim()}`);
     } catch (err: unknown) {
@@ -154,7 +154,7 @@ export function WorkspaceSidebar() {
       const { cname: newCname } = await api.createChannel(wsid, dmCname, "direct", [
         Number(selectedUid),
       ]);
-      reload();
+      await reload();
       closeDmModal();
       navigate(`/w/${wsid}/${newCname}`);
     } catch (err: unknown) {

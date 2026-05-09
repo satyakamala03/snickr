@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { Outlet, useParams } from "react-router-dom";
 import { Box, Center, Loader } from "@mantine/core";
 import { WorkspaceSidebar } from "../components/WorkspaceSidebar";
@@ -11,7 +11,7 @@ interface WsCtx {
   channels: api.ChannelSummary[];
   members: api.WorkspaceMember[];
   isAdmin: boolean;
-  reload: () => void; // call after creating a channel, etc.
+  reload: () => Promise<void>; // call after creating a channel, etc.
 }
 
 const WorkspaceContext = createContext<WsCtx | null>(null);
@@ -31,29 +31,33 @@ export function WorkspaceLayout() {
   const [workspace, setWorkspace] = useState<api.WorkspaceDetail | null>(null);
   const [channels, setChannels] = useState<api.ChannelSummary[]>([]);
   const [members, setMembers] = useState<api.WorkspaceMember[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [tick, setTick] = useState(0);
+  const [initialLoading, setInitialLoading] = useState(true);
 
-  useEffect(() => {
+  const fetchAll = useCallback(async () => {
     if (!wsid) return;
-    setLoading(true);
-    Promise.all([
+    const [ws, chs, mems] = await Promise.all([
       api.getWorkspace(wsid),
       api.getChannels(wsid),
       api.getWorkspaceMembers(wsid),
-    ])
-      .then(([ws, chs, mems]) => {
-        setWorkspace(ws);
-        setChannels(chs);
-        setMembers(mems);
-      })
+    ]);
+    setWorkspace(ws);
+    setChannels(chs);
+    setMembers(mems);
+  }, [wsid]);
+
+  useEffect(() => {
+    setInitialLoading(true);
+    fetchAll()
       .catch(console.error)
-      .finally(() => setLoading(false));
-  }, [wsid, tick]);
+      .finally(() => setInitialLoading(false));
+  }, [fetchAll]);
 
-  const reload = () => setTick((n) => n + 1);
+  // Subsequent reloads (after creating a channel, DM, etc.) refetch silently
+  // so the sidebar isn't replaced by a full-page spinner — and callers can
+  // `await reload()` before navigating, ensuring the new entity is in `channels`.
+  const reload = useCallback(() => fetchAll().catch(console.error), [fetchAll]);
 
-  if (loading) {
+  if (initialLoading) {
     return (
       <Center style={{ flex: 1 }}>
         <Loader color="indigo" />

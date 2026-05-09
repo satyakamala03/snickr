@@ -84,7 +84,7 @@ interface ChannelViewProps {
   type: api.ChannelSummary["type"];
   members: api.WorkspaceMember[];
   isAdmin: boolean;
-  reloadWorkspace: () => void;
+  reloadWorkspace: () => Promise<void>;
 }
 
 function ChannelView({ wsid, cname, type, members, isAdmin: _isAdmin, reloadWorkspace }: ChannelViewProps) {
