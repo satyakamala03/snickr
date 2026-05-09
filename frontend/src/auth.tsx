@@ -33,13 +33,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const login = async (usernameOrEmail: string, password: string) => {
-    const data = await api.authLogin(usernameOrEmail, password);
-    setUser(data);
+    await api.authLogin(usernameOrEmail, password);
+    setUser(await api.authMe());
   };
 
   const register = async (email: string, username: string, password: string, nickname?: string) => {
-    const data = await api.authRegister(email, username, password, nickname);
-    setUser(data);
+    await api.authRegister(email, username, password, nickname);
+    setUser(await api.authMe());
   };
 
   const logout = async () => {

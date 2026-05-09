@@ -1,5 +1,5 @@
 // Typed API client for snickr.
-// All calls go to /api/* which Vite proxies to localhost:5000 in dev.
+// All calls go to /api/* which Vite proxies to the Flask dev server (see vite.config.ts).
 // Credentials (session cookie) are always included.
 // Non-GET requests automatically attach the CSRF token.
 
@@ -117,16 +117,31 @@ export function setCsrfToken(t: string) {
   _csrf = t;
 }
 
+function mergeHeaders(init: HeadersInit | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (init == null) return out;
+  new Headers(init).forEach((value, key) => {
+    out[key] = value;
+  });
+  return out;
+}
+
+function isUnsafeMethod(method: string) {
+  return !["GET", "HEAD", "OPTIONS"].includes(method);
+}
+
 // ── Base fetch wrapper ────────────────────────────────────────────────────────
 
-async function apiFetch<T = unknown>(url: string, opts: RequestInit = {}): Promise<T> {
+async function apiFetch<T = unknown>(
+  url: string,
+  opts: RequestInit = {},
+  allowCsrfRetry = true
+): Promise<T> {
   const method = (opts.method ?? "GET").toUpperCase();
-  const headers: Record<string, string> = {
-    ...(opts.headers as Record<string, string>),
-  };
+  const headers = mergeHeaders(opts.headers);
 
   if (opts.body != null) headers["Content-Type"] = "application/json";
-  if (method !== "GET" && _csrf) headers["X-CSRF-Token"] = _csrf;
+  if (isUnsafeMethod(method) && _csrf) headers["X-CSRF-Token"] = _csrf;
 
   const res = await fetch(url, { ...opts, credentials: "include", headers });
 
@@ -140,7 +155,21 @@ async function apiFetch<T = unknown>(url: string, opts: RequestInit = {}): Promi
     } catch {
       // non-JSON error body, use statusText
     }
-    throw new ApiError(res.status, msg, code);
+    const err = new ApiError(res.status, msg, code);
+    if (
+      allowCsrfRetry &&
+      err.status === 403 &&
+      code === "CSRF_FAILED" &&
+      isUnsafeMethod(method)
+    ) {
+      try {
+        await authMe();
+      } catch {
+        throw err;
+      }
+      return apiFetch<T>(url, opts, false);
+    }
+    throw err;
   }
 
   if (res.status === 204) return undefined as T;
@@ -149,9 +178,12 @@ async function apiFetch<T = unknown>(url: string, opts: RequestInit = {}): Promi
 
 // ── Auth ──────────────────────────────────────────────────────────────────────
 
-/** Check current session. Returns user or throws 401. */
-export function authMe() {
-  return apiFetch<AuthUser>("/api/auth/me");
+/** Check current session. Returns user or throws 401. Syncs CSRF from the server for subsequent mutating requests. */
+export async function authMe(): Promise<AuthUser> {
+  const data = await apiFetch<AuthUser & { csrf_token: string }>("/api/auth/me");
+  setCsrfToken(data.csrf_token);
+  const { csrf_token: _csrfToken, ...user } = data;
+  return user;
 }
 
 /** Login. Returns user + csrf_token. */
@@ -212,9 +244,10 @@ export function getWorkspaceMembers(wsid: number) {
 
 /** Invite someone to a workspace by email (admin only). */
 export function inviteToWorkspace(wsid: number, invitee_email: string) {
+  const email = invitee_email.trim().toLowerCase();
   return apiFetch<{ ok: true }>(`/api/workspaces/${wsid}/invitations`, {
     method: "POST",
-    body: JSON.stringify({ invitee_email }),
+    body: JSON.stringify({ invitee_email: email }),
   });
 }
 

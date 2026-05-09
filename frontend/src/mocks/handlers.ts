@@ -231,6 +231,9 @@ export const handlers = [
     if (error) return error;
     const wsid = Number(params.wsid);
     const cname = String(params.cname);
+    if (!db.canPostInChannel(uid!, wsid, cname)) {
+      return json({ error: "not an accepted channel member", code: "FORBIDDEN" }, 403);
+    }
     const { content } = await request.json() as any;
     const mid = db.bumpMid();
     const sent_time = new Date().toISOString().slice(0, 16).replace("T", " ");
@@ -289,6 +292,29 @@ export const handlers = [
     );
     if (!row) return json({ error: "Invitation not found" }, 404);
     row.status = action === "accept" ? "accepted" : "rejected";
+    // Match Postgres sp_respond_workspace_invite: accepted members get ChannelAccess on public channels.
+    if (action === "accept") {
+      const ts = new Date().toISOString();
+      for (const ch of db.channels.filter((c) => c.wsid === wsid && c.type === "public")) {
+        const has = db.chAccess.some(
+          (a) =>
+            a.invitee_id === uid &&
+            a.wsid === wsid &&
+            a.cname === ch.cname &&
+            a.status === "accepted"
+        );
+        if (!has) {
+          db.chAccess.push({
+            inviter_id: uid!,
+            invitee_id: uid!,
+            cname: ch.cname,
+            wsid,
+            sent_time: ts,
+            status: "accepted",
+          });
+        }
+      }
+    }
     return json({ ok: true });
   }),
 

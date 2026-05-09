@@ -251,11 +251,32 @@ export function wsRole(uid: number, wsid: number): "admin" | "member" | null {
   return isAdmin ? "admin" : "member";
 }
 
+/** Channels visible in the sidebar — mirrors backend list_channels (public ∪ accepted ChannelAccess). */
 export function acceptedChannels(uid: number, wsid: number): Channel[] {
-  const accepted = chAccess
-    .filter((a) => a.invitee_id === uid && a.wsid === wsid && a.status === "accepted")
-    .map((a) => a.cname);
-  return channels.filter((c) => c.wsid === wsid && accepted.includes(c.cname));
+  if (!wsRole(uid, wsid)) return [];
+  return channels.filter((c) => {
+    if (c.wsid !== wsid) return false;
+    if (c.type === "public") return true;
+    return chAccess.some(
+      (a) =>
+        a.invitee_id === uid &&
+        a.wsid === wsid &&
+        a.cname === c.cname &&
+        a.status === "accepted"
+    );
+  });
+}
+
+/** Whether uid may post in channel (matches sp_post_message: workspace member + accepted ChannelAccess). */
+export function canPostInChannel(uid: number, wsid: number, cname: string): boolean {
+  if (!wsRole(uid, wsid)) return false;
+  return chAccess.some(
+    (a) =>
+      a.invitee_id === uid &&
+      a.wsid === wsid &&
+      a.cname === cname &&
+      a.status === "accepted"
+  );
 }
 
 export function wsMembers(wsid: number) {

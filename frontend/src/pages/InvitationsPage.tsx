@@ -11,11 +11,15 @@ import {
   Loader,
   Center,
   Divider,
+  Alert,
+  Code,
 } from "@mantine/core";
-import { IconHash, IconBuildingCommunity } from "@tabler/icons-react";
+import { IconHash, IconBuildingCommunity, IconAlertTriangle } from "@tabler/icons-react";
 import { notifications } from "@mantine/notifications";
 import { formatTime } from "../utils";
 import * as api from "../api";
+import { ApiError } from "../api";
+import { isDevMockApi } from "../devMock";
 
 type WsInv = api.PendingWorkspaceInv;
 type ChInv = api.PendingChannelInv;
@@ -34,7 +38,16 @@ export function InvitationsPage() {
         setWsInvs(workspace);
         setChInvs(channel);
       })
-      .catch(console.error)
+      .catch((err: unknown) => {
+        console.error(err);
+        const msg =
+          err instanceof ApiError && err.code
+            ? `${err.message} (${err.code})`
+            : err instanceof Error
+              ? err.message
+              : "Could not load invitations.";
+        notifications.show({ title: "Could not load invitations", message: msg, color: "red" });
+      })
       .finally(() => setLoading(false));
   };
 
@@ -106,8 +119,22 @@ export function InvitationsPage() {
       <Title order={2} mb={4}>
         Invitations
       </Title>
+      {isDevMockApi() && (
+        <Alert
+          icon={<IconAlertTriangle size={18} />}
+          color="yellow"
+          title="Mock API is on — this inbox is not PostgreSQL"
+          mb="md"
+        >
+          MSW intercepts <Code>/api</Code> in dev by default. Invitations your teammate sees live in Postgres will not
+          appear here. Restart Vite with{" "}
+          <Code>VITE_USE_MOCK=false npm run dev</Code> (add <Code>-- --port 5174</Code> if needed) so Chrome hits Flask +
+          your real DB.
+        </Alert>
+      )}
       <Text c="dimmed" mb="xl">
-        All workspace and channel invitations you've received.
+        Workspace invites are delivered here only (Snickr does not send email). The recipient must be logged in with the
+        same email address you typed (case-insensitive).
       </Text>
 
       {loading ? (

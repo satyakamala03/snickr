@@ -187,6 +187,7 @@ DECLARE
     caller_email TEXT;
     act TEXT;
     n INT;
+    ts TIMESTAMP := CURRENT_TIMESTAMP;
 BEGIN
     act := lower(trim(coalesce(_action, '')));
     IF act NOT IN ('accept', 'reject') THEN
@@ -206,7 +207,7 @@ BEGIN
     UPDATE WorkspaceAccess wa
     SET
         status = CASE WHEN act = 'accept' THEN 'accepted' ELSE 'rejected' END,
-        update_time = CURRENT_TIMESTAMP
+        update_time = ts
     WHERE wa.wsid = _wsid
       AND wa.sent_time = _sent_time
       AND wa.status = 'pending'
@@ -218,6 +219,71 @@ BEGIN
         RAISE EXCEPTION 'workspace invitation not found or already handled'
             USING ERRCODE = 'P0001';
     END IF;
+
+    -- Joining a workspace must include public channels (e.g. #general): sp_post_message
+    -- requires accepted ChannelAccess, which sp_create_workspace only grants to the creator.
+    IF act = 'accept' THEN
+        INSERT INTO ChannelAccess (
+            inviter_id, invitee_id, cname, wsid, sent_time, status, update_time
+        )
+        SELECT
+            _caller_uid,
+            _caller_uid,
+            ch.cname,
+            ch.wsid,
+            ts,
+            'accepted',
+            ts
+        FROM Channel ch
+        WHERE ch.wsid = _wsid
+          AND ch.type = 'public'
+          AND NOT EXISTS (
+              SELECT 1
+              FROM ChannelAccess ca
+              WHERE ca.wsid = ch.wsid
+                AND ca.cname = ch.cname
+                AND ca.invitee_id = _caller_uid
+                AND ca.status = 'accepted'
+          );
+    END IF;
+END;
+$$ LANGUAGE plpgsql;
+
+
+-- One-time / occasional backfill: members with accepted WorkspaceAccess but no accepted
+-- ChannelAccess on a public channel (pre-fix invites). Safe to run repeatedly.
+CREATE OR REPLACE FUNCTION sp_backfill_public_channel_access_for_workspace_members()
+RETURNS INTEGER AS $$
+DECLARE
+    inserted INT := 0;
+    ts TIMESTAMP := CURRENT_TIMESTAMP;
+BEGIN
+    INSERT INTO ChannelAccess (
+        inviter_id, invitee_id, cname, wsid, sent_time, status, update_time
+    )
+    SELECT
+        u.uid,
+        u.uid,
+        ch.cname,
+        ch.wsid,
+        ts,
+        'accepted',
+        ts
+    FROM WorkspaceAccess wa
+    JOIN "User" u ON lower(trim(u.email)) = lower(trim(wa.invitee_email))
+    JOIN Channel ch ON ch.wsid = wa.wsid AND ch.type = 'public'
+    WHERE wa.status = 'accepted'
+      AND NOT EXISTS (
+          SELECT 1
+          FROM ChannelAccess ca
+          WHERE ca.wsid = ch.wsid
+            AND ca.cname = ch.cname
+            AND ca.invitee_id = u.uid
+            AND ca.status = 'accepted'
+      );
+
+    GET DIAGNOSTICS inserted = ROW_COUNT;
+    RETURN inserted;
 END;
 $$ LANGUAGE plpgsql;
 
