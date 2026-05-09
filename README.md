@@ -243,7 +243,7 @@ curl -sS -b "$COOKIE" "$BASE/api/workspaces/$WSID/channels/general/messages?limi
 
 ### Workspace invitations QA (manual `curl`)
 
-Uses **`POST /api/workspaces/:wsid/invitations`** (`sp_invite_to_workspace`, **workspace admins only**), **`GET /api/invitations`** (`workspace` array), and **`POST /api/invitations/workspace`** (`sp_respond_workspace_invite`). **Duplicate pending** workspace invites and **re-send** (new `sent_time`) are allowed—pick the **`sent_time`** for the row you mean to answer.
+Uses **`POST /api/workspaces/:wsid/invitations`** (`sp_invite_to_workspace`, **workspace admins only**), **`GET /api/invitations`** (`workspace` array), and **`POST /api/invitations/workspace`** (`sp_respond_workspace_invite`). Accepting a workspace invite does **not** enroll the user in public channels — they **`POST .../channels/:cname/join`** per channel (see **`feature_doc.md`**). **Duplicate pending** workspace invites and **re-send** (new `sent_time`) are allowed—pick the **`sent_time`** for the row you mean to answer.
 
 **Automated E2E** (fresh users per run; exercises two pending rows then accept newest):
 

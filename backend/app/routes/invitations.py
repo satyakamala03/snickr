@@ -51,13 +51,17 @@ def list_invitations():
         return err
     uid = _uid()
     include = (request.args.get("include") or "pending").strip().lower()
-    if include != "pending":
-        return json_error('include must be "pending"', "VALIDATION_ERROR", 400)
+    if include not in ("pending", "all"):
+        return json_error('include must be "pending" or "all"', "VALIDATION_ERROR", 400)
+
+    pending_only = include == "pending"
+    ws_status_sql = "AND wa.status = 'pending'" if pending_only else ""
+    ch_status_sql = "AND ca.status = 'pending'" if pending_only else ""
 
     with connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                """
+                f"""
                 SELECT
                     wa.wsid,
                     w.wsname,
@@ -69,8 +73,8 @@ def list_invitations():
                 JOIN Workspace w ON w.wsid = wa.wsid
                 JOIN "User" iu ON iu.uid = wa.inviter_uid
                 JOIN "User" me ON me.uid = %s
-                WHERE wa.status = 'pending'
-                  AND lower(trim(wa.invitee_email)) = lower(trim(me.email))
+                WHERE lower(trim(wa.invitee_email)) = lower(trim(me.email))
+                  {ws_status_sql}
                 ORDER BY wa.sent_time DESC
                 """,
                 (uid,),
@@ -78,7 +82,7 @@ def list_invitations():
             w_rows = cur.fetchall()
 
             cur.execute(
-                """
+                f"""
                 SELECT
                     ca.wsid,
                     w.wsname,
@@ -93,8 +97,8 @@ def list_invitations():
                 JOIN Workspace w ON w.wsid = ca.wsid
                 JOIN "User" iu ON iu.uid = ca.inviter_id
                 WHERE ca.invitee_id = %s
-                  AND ca.status = 'pending'
                   AND ch.type <> 'direct'
+                  {ch_status_sql}
                 ORDER BY ca.sent_time DESC
                 """,
                 (uid,),

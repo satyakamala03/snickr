@@ -25,6 +25,7 @@ CREATE TABLE Channel (
     cname VARCHAR(100),
     wsid INT REFERENCES Workspace(wsid) ON DELETE CASCADE,
     type VARCHAR(50) NOT NULL CHECK (type IN ('public', 'private', 'direct')),
+    created_by_uid INT REFERENCES "User"(uid),
     PRIMARY KEY (cname, wsid)
 );
 
