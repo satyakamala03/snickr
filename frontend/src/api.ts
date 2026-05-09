@@ -259,6 +259,18 @@ export function inviteToChannel(wsid: number, cname: string, invitee_uid: number
   });
 }
 
+/**
+ * Join a public channel as the current user.
+ *
+ * Reuses the invitation flow: self-invite (inviter == invitee) then immediately
+ * accept it with the current timestamp, so the user ends up as an accepted member.
+ */
+export async function joinChannel(wsid: number, cname: string, self_uid: number) {
+  await inviteToChannel(wsid, cname, self_uid);
+  const sent_time = new Date().toISOString();
+  await respondChannelInv(wsid, cname, sent_time, "accept");
+}
+
 // ── Messages ──────────────────────────────────────────────────────────────────
 
 /** Fetch messages (newest-first from backend — UI can reverse). */
@@ -320,7 +332,7 @@ export function searchMessages(q: string, wsid?: number, limit = 50) {
 // ── Profile ───────────────────────────────────────────────────────────────────
 
 /** Update the current user's nickname and/or password. */
-export function updateMe(patch: { nickname?: string; password?: string }) {
+export function updateMe(patch: { nickname?: string; password?: string; current_password?: string }) {
   return apiFetch<{ ok: true }>("/api/me", {
     method: "PATCH",
     body: JSON.stringify(patch),

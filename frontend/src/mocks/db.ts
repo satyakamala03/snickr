@@ -102,6 +102,7 @@ export const channels: Channel[] = [
   { cname: "design-review", wsid: 1, type: "public" },
   { cname: "engineering", wsid: 1, type: "public" },
   { cname: "general", wsid: 1, type: "public" },
+  { cname: "random", wsid: 1, type: "public" },
   { cname: "leadership", wsid: 1, type: "private" },
   { cname: "product-strategy", wsid: 1, type: "private" },
   { cname: "alex-you", wsid: 1, type: "direct" },
@@ -127,6 +128,10 @@ export const chAccess: ChannelAccess[] = [
   { inviter_id: 1, invitee_id: 5, cname: "general", wsid: 1, sent_time: "2026-04-01 09:00", status: "accepted" },
   { inviter_id: 1, invitee_id: 6, cname: "general", wsid: 1, sent_time: "2026-04-01 09:00", status: "accepted" },
   { inviter_id: 1, invitee_id: 3, cname: "general", wsid: 1, sent_time: "2026-04-01 09:00", status: "accepted" },
+  // random — public channel that "you" (uid=1) has NOT joined; used to demo the join-overlay UI.
+  { inviter_id: 2, invitee_id: 2, cname: "random", wsid: 1, sent_time: "2026-04-02 09:00", status: "accepted" },
+  { inviter_id: 2, invitee_id: 5, cname: "random", wsid: 1, sent_time: "2026-04-02 09:00", status: "accepted" },
+  { inviter_id: 2, invitee_id: 6, cname: "random", wsid: 1, sent_time: "2026-04-02 09:00", status: "accepted" },
   // leadership
   { inviter_id: 1, invitee_id: 1, cname: "leadership", wsid: 1, sent_time: "2026-04-01 09:00", status: "accepted" },
   { inviter_id: 1, invitee_id: 2, cname: "leadership", wsid: 1, sent_time: "2026-04-29 09:00", status: "accepted" },
@@ -255,7 +260,13 @@ export function acceptedChannels(uid: number, wsid: number): Channel[] {
   const accepted = chAccess
     .filter((a) => a.invitee_id === uid && a.wsid === wsid && a.status === "accepted")
     .map((a) => a.cname);
-  return channels.filter((c) => c.wsid === wsid && accepted.includes(c.cname));
+  // Public channels in the workspace are discoverable even before you join them,
+  // so the user can browse and click "Join" — private/direct still require an accepted row.
+  return channels.filter(
+    (c) =>
+      c.wsid === wsid &&
+      (accepted.includes(c.cname) || c.type === "public"),
+  );
 }
 
 export function wsMembers(wsid: number) {

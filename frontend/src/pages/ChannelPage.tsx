@@ -35,7 +35,7 @@ import * as api from "../api";
 export function ChannelPage() {
   const { wsid: wsidStr, cname } = useParams();
   const wsid = Number(wsidStr);
-  const { channels, members, isAdmin } = useWorkspaceCtx();
+  const { channels, members, isAdmin, reload } = useWorkspaceCtx();
 
   const ch = cname ? channels.find((c) => c.cname === cname) : undefined;
 
@@ -64,7 +64,16 @@ export function ChannelPage() {
     );
   }
 
-  return <ChannelView wsid={wsid} cname={ch.cname} type={ch.type} members={members} isAdmin={isAdmin} />;
+  return (
+    <ChannelView
+      wsid={wsid}
+      cname={ch.cname}
+      type={ch.type}
+      members={members}
+      isAdmin={isAdmin}
+      reloadWorkspace={reload}
+    />
+  );
 }
 
 // ── Inner view (avoids hook-before-return issues) ─────────────────────────────
@@ -75,9 +84,10 @@ interface ChannelViewProps {
   type: api.ChannelSummary["type"];
   members: api.WorkspaceMember[];
   isAdmin: boolean;
+  reloadWorkspace: () => void;
 }
 
-function ChannelView({ wsid, cname, type, members, isAdmin: _isAdmin }: ChannelViewProps) {
+function ChannelView({ wsid, cname, type, members, isAdmin: _isAdmin, reloadWorkspace }: ChannelViewProps) {
   const { user } = useAuth();
   const [messages, setMessages] = useState<api.ApiMessage[]>([]);
   const [loading, setLoading] = useState(true);
@@ -87,10 +97,51 @@ function ChannelView({ wsid, cname, type, members, isAdmin: _isAdmin }: ChannelV
 
   // Channel members (right panel)
   const [channelMembers, setChannelMembers] = useState<api.ChannelMember[]>([]);
+  const [membersLoaded, setMembersLoaded] = useState(false);
   const fetchChannelMembers = () => {
-    api.getChannelMembers(wsid, cname).then(setChannelMembers).catch(console.error);
+    setMembersLoaded(false);
+    api
+      .getChannelMembers(wsid, cname)
+      .then((m) => {
+        setChannelMembers(m);
+        setMembersLoaded(true);
+      })
+      .catch((err) => {
+        console.error(err);
+        setMembersLoaded(true);
+      });
   };
   useEffect(fetchChannelMembers, [wsid, cname]);
+
+  // Whether the current user is a member of this channel.
+  const isMember = !!user && channelMembers.some((m) => m.uid === user.uid);
+  // For public channels, show a "join" overlay when the user is visiting a channel
+  // they can see in the sidebar but haven't actually joined yet.
+  const showJoinOverlay = type === "public" && membersLoaded && !isMember;
+
+  const [joining, setJoining] = useState(false);
+  const handleJoin = async () => {
+    if (!user) return;
+    setJoining(true);
+    try {
+      await api.joinChannel(wsid, cname, user.uid);
+      fetchChannelMembers();
+      reloadWorkspace();
+      notifications.show({
+        title: "Joined",
+        message: `You're now a member of #${cname}.`,
+        color: "indigo",
+      });
+    } catch (err: unknown) {
+      notifications.show({
+        title: "Error",
+        message: err instanceof Error ? err.message : "Could not join channel.",
+        color: "red",
+      });
+    } finally {
+      setJoining(false);
+    }
+  };
 
   // Invite-to-channel modal
   const [inviteOpen, setInviteOpen] = useState(false);
@@ -177,7 +228,7 @@ function ChannelView({ wsid, cname, type, members, isAdmin: _isAdmin }: ChannelV
 
   return (
     <>
-    <Box style={{ flex: 1, display: "flex", minWidth: 0 }}>
+    <Box style={{ flex: 1, display: "flex", minWidth: 0, position: "relative" }}>
       {/* Main column */}
       <Box style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0 }}>
         {/* Header */}
@@ -370,6 +421,60 @@ function ChannelView({ wsid, cname, type, members, isAdmin: _isAdmin }: ChannelV
           </>
         )}
       </Box>
+
+      {/* Join-channel overlay — shown when viewing a public channel the user hasn't joined. */}
+      {showJoinOverlay && (
+        <Box
+          style={{
+            position: "absolute",
+            inset: 0,
+            background: "rgba(255,255,255,0.72)",
+            backdropFilter: "blur(3px)",
+            WebkitBackdropFilter: "blur(3px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 10,
+          }}
+        >
+          <Box
+            p="xl"
+            style={{
+              background: "white",
+              border: "1px solid var(--mantine-color-gray-2)",
+              borderRadius: 14,
+              boxShadow: "0 12px 32px rgba(15,23,42,0.12)",
+              maxWidth: 380,
+              textAlign: "center",
+            }}
+          >
+            <Box
+              style={{
+                width: 48,
+                height: 48,
+                borderRadius: 12,
+                background: "var(--mantine-color-indigo-1)",
+                color: "var(--mantine-color-indigo-6)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                margin: "0 auto 12px",
+              }}
+            >
+              <IconHash size={24} />
+            </Box>
+            <Title order={4} mb={4}>
+              Join #{cname}
+            </Title>
+            <Text size="sm" c="dimmed" mb="md">
+              You aren't a member of this channel yet. Join to see messages and participate.
+            </Text>
+            <Button color="indigo" onClick={handleJoin} loading={joining}>
+              Join channel
+            </Button>
+          </Box>
+        </Box>
+      )}
     </Box>
 
     {/* Invite to channel modal */}
