@@ -153,6 +153,7 @@ def _raise_channel_or_conflict(exc: psycopg2.Error) -> None:
         or "invalid action" in ml
         or "channel invitation not found or already handled" in ml
         or "message content cannot be empty" in ml
+        or "only public channels can be joined this way" in ml
     ):
         raise ChannelProcedureError(msg or "invalid channel request") from exc
 
@@ -194,6 +195,21 @@ def invite_to_channel(caller_uid: int, wsid: int, cname: str, invitee_uid: int) 
                 cur.execute(
                     "SELECT sp_invite_to_channel(%s::INT, %s::INT, %s::TEXT, %s::INT)",
                     (caller_uid, wsid, cname, invitee_uid),
+                )
+    except ChannelProcedureError:
+        raise
+    except psycopg2.Error as e:
+        _raise_channel_or_conflict(e)
+        raise
+
+
+def join_public_channel(caller_uid: int, wsid: int, cname: str) -> None:
+    try:
+        with connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT sp_join_public_channel(%s::INT, %s::INT, %s::TEXT)",
+                    (caller_uid, wsid, cname),
                 )
     except ChannelProcedureError:
         raise

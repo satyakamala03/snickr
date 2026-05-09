@@ -14,6 +14,7 @@ from app.procedures import (
     create_private_channel as sp_create_private_channel,
     create_public_channel as sp_create_public_channel,
     invite_to_channel as sp_invite_to_channel,
+    join_public_channel as sp_join_public_channel,
     list_channel_members as sp_list_channel_members,
 )
 
@@ -94,6 +95,25 @@ def channel_members(wsid: int, cname: str):
         for r in rows
     ]
     return jsonify(out), 200
+
+
+@bp.post("/<int:wsid>/channels/<string:cname>/join")
+@login_required
+def join_public_channel_route(wsid: int, cname: str):
+    err = _require_db()
+    if err:
+        return err
+    uid = _uid()
+
+    if not verify_workspace_access(uid, wsid):
+        return json_error("Workspace not found", "NOT_FOUND", 404)
+
+    try:
+        sp_join_public_channel(uid, wsid, cname)
+    except ChannelProcedureError as e:
+        return json_error(e.message, "CHANNEL_JOIN_FAILED", 400)
+
+    return jsonify({"ok": True}), 200
 
 
 @bp.post("/<int:wsid>/channels/<string:cname>/invitations")

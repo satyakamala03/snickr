@@ -27,7 +27,7 @@ def _uid() -> int:
 
 
 def _resolve_visible_channel(uid: int, wsid: int, cname: str) -> str | None:
-    """Canonical cname if channel exists and caller may read messages (same visibility as GET channels)."""
+    """Canonical cname if channel exists and caller has accepted ChannelAccess (all channel types)."""
     key = str(cname).strip()
     if not key:
         return None
@@ -35,7 +35,7 @@ def _resolve_visible_channel(uid: int, wsid: int, cname: str) -> str | None:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT ch.cname, ch.type
+                SELECT ch.cname
                 FROM Channel ch
                 WHERE ch.wsid = %s
                   AND lower(trim(ch.cname)) = lower(trim(%s))
@@ -46,9 +46,7 @@ def _resolve_visible_channel(uid: int, wsid: int, cname: str) -> str | None:
             row = cur.fetchone()
             if row is None:
                 return None
-            canon, ch_type = row[0], row[1]
-            if ch_type == "public":
-                return str(canon)
+            canon = str(row[0])
             cur.execute(
                 """
                 SELECT 1 FROM ChannelAccess ca
@@ -61,7 +59,7 @@ def _resolve_visible_channel(uid: int, wsid: int, cname: str) -> str | None:
                 (canon, wsid, uid),
             )
             if cur.fetchone() is not None:
-                return str(canon)
+                return canon
     return None
 
 

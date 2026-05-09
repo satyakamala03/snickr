@@ -403,7 +403,8 @@ components:
         is_owner:
           type: boolean
           description: >-
-            Channel creator — has bootstrap ChannelAccess (inviter_id = invitee_id = uid, accepted).
+            True for the user stored as Channel.created_by_uid (channel creator). Distinct from workspace admins.
+            People who self-join public channels are not owners unless they created the channel.
             See feature_doc §6 sp_list_channel_members.
 
     MessageListItem:
@@ -1058,9 +1059,9 @@ paths:
       summary: List channel members
       description: >-
         Requires session. Caller must have accepted workspace membership.
-        **`sp_list_channel_members`**: **`public`** lists all accepted workspace members;
-        **`private`/`direct`** lists **`accepted`** `ChannelAccess` invitees only.
-        **`404`** if workspace/channel inaccessible or caller cannot view channel (no leak).
+        **`sp_list_channel_members`**: returns **`accepted`** `ChannelAccess` rows only
+        (same visibility rules as reading messages). **`404`** if workspace/channel inaccessible
+        or caller has no accepted channel membership (no leak).
       parameters:
         - in: path
           name: wsid
@@ -1089,6 +1090,68 @@ paths:
                 $ref: "#/components/schemas/ApiError"
         "404":
           description: Workspace or channel not found / no access
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "503":
+          description: Database not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /api/workspaces/{wsid}/channels/{cname}/join:
+    post:
+      tags: [channels]
+      summary: Join a public channel
+      description: >-
+        Requires session + CSRF. **`sp_join_public_channel`**: workspace member adds a self-accepted
+        `ChannelAccess` row for a **`public`** channel. Idempotent if already a member.
+        **`400`** with **`CHANNEL_JOIN_FAILED`** if the channel is missing or not public.
+      parameters:
+        - in: path
+          name: wsid
+          required: true
+          schema:
+            type: integer
+        - in: path
+          name: cname
+          required: true
+          schema:
+            type: string
+        - in: header
+          name: X-CSRF-Token
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "400":
+          description: Procedure rejection (e.g. not a public channel)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "401":
+          description: Not logged in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "403":
+          description: CSRF failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          description: Workspace not found / no access
           content:
             application/json:
               schema:
@@ -1174,9 +1237,9 @@ paths:
       tags: [messages]
       summary: List messages (newest first, cursor pagination)
       description: >-
-        Caller must have accepted workspace membership. Channel visibility matches **`GET .../channels`**:
-        **public** channels are readable by any accepted workspace member; **private**/**direct** require
-        **accepted** `ChannelAccess`. Rows are ordered by **`mid` descending**. **`before_mid`** (optional):
+        Caller must have accepted workspace membership and **accepted** `ChannelAccess` for this channel
+        (including **public** — use **`POST .../join`** first). **`404`** if the channel is missing or the caller
+        is not an accepted channel member. Rows are ordered by **`mid` descending**. **`before_mid`** (optional):
         return only messages with **`mid` strictly less than** `before_mid` (older page). Use the smallest
         **`mid`** from the previous response as the next cursor. **`limit`**: default 50, maximum 100.
       parameters:
@@ -1402,6 +1465,8 @@ paths:
       summary: Accept or reject a workspace invitation
       description: >-
         Calls `sp_respond_workspace_invite`. `sent_time` must match the pending row exactly. Requires session + CSRF.
+        Accepting a workspace invite does **not** add `ChannelAccess` on public channels — use
+        `POST /api/workspaces/{wsid}/channels/{cname}/join` for each public channel the user wants to participate in.
       parameters:
         - in: header
           name: X-CSRF-Token

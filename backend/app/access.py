@@ -31,20 +31,13 @@ def verify_workspace_access(uid: int, wsid: int) -> bool:
 
 
 # Message row alias must be ``m`` (correlated wsid/cname). One ``%s`` = caller uid for ChannelAccess.
+# Public channels still require accepted ChannelAccess to read messages (join or invite).
 MESSAGE_VISIBLE_TO_USER_SQL = """
-                  AND (
-                    EXISTS (
-                        SELECT 1 FROM Channel ch
-                        WHERE ch.wsid = m.wsid
-                          AND ch.cname = m.cname
-                          AND ch.type = 'public'
-                    )
-                    OR EXISTS (
+                  AND EXISTS (
                         SELECT 1 FROM ChannelAccess ca
                         WHERE ca.cname = m.cname
                           AND ca.wsid = m.wsid
                           AND ca.invitee_id = %s
                           AND ca.status = 'accepted'
                     )
-                  )
 """
