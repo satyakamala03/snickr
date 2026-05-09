@@ -731,9 +731,12 @@ END;
 $$ LANGUAGE plpgsql;
 
 
--- Lists channel participants for UI. Caller must be an accepted workspace member with accepted
--- ChannelAccess for this channel (all types, including public).
--- is_owner: true only when uid = Channel.created_by_uid (creator — not people who self-joined public channels).
+-- Lists channel participants for UI. Caller must be an accepted workspace member and must be allowed to see
+-- the channel (public: any workspace member; private/direct: accepted ChannelAccess).
+-- All channel types: only users with an accepted ChannelAccess row are listed (DISTINCT ON uid).
+-- For public channels, workspace members can SEE the channel without joining, but only those who have
+-- explicitly joined (have an accepted ChannelAccess row) appear in the member list.
+-- is_owner: true when the user has the creator bootstrap row (inviter_id = invitee_id = uid, accepted).
 CREATE OR REPLACE FUNCTION sp_list_channel_members(
     _caller_uid INT,
     _wsid INT,

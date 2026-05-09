@@ -502,7 +502,7 @@ function ChannelView({ wsid, cname, type, members, isAdmin: _isAdmin, reloadWork
             required
           />
           <Group justify="flex-end" gap="sm" mt="xs">
-            <Button variant="default" onClick={closeInvite}>Cancel</Button>
+            <Button type="button" variant="default" onClick={closeInvite}>Cancel</Button>
             <Button type="submit" disabled={!inviteUid} loading={inviting}>
               Send invite
             </Button>
