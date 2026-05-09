@@ -219,7 +219,27 @@ curl -sS -b "$COOKIE" -c "$COOKIE" -X POST "$BASE/api/workspaces/$WSID/channels"
   -d "{\"type\":\"direct\",\"other_uid\":2}" | jq .
 ```
 
-There is **no** **`GET .../channels/:cname`** — open messages via **`GET .../channels/:cname/messages`** when ready (messages milestone).
+There is **no** **`GET .../channels/:cname`** — open messages via **`GET .../channels/:cname/messages`** (implemented).
+
+### Messages smoke (`curl`)
+
+Apply **`db/procedures.sql`** so **`sp_post_message`** exists. Use **`GET /api/auth/me`** (or login with **`-c`/`-b`**) for **`X-CSRF-Token`**.
+
+```bash
+BASE=http://127.0.0.1:5000
+COOKIE=cookies.txt
+# WSID and TOKEN from your session
+
+curl -sS -b "$COOKIE" "$BASE/api/workspaces/$WSID/channels/general/messages?limit=20" | jq .
+
+curl -sS -b "$COOKIE" -c "$COOKIE" -X POST "$BASE/api/workspaces/$WSID/channels/general/messages" \
+  -H "Content-Type: application/json" \
+  -H "X-CSRF-Token: $TOKEN" \
+  -d '{"content":"Hello from curl"}' | jq .
+
+# Older page: set BEFORE to the smallest mid from the previous JSON array
+curl -sS -b "$COOKIE" "$BASE/api/workspaces/$WSID/channels/general/messages?limit=20&before_mid=$BEFORE" | jq .
+```
 
 ### Channel invitations QA (manual `curl`)
 

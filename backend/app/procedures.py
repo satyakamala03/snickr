@@ -75,6 +75,7 @@ def _raise_channel_or_conflict(exc: psycopg2.Error) -> None:
         or "duplicate pending channel invite" in ml
         or "invalid action" in ml
         or "channel invitation not found or already handled" in ml
+        or "message content cannot be empty" in ml
     ):
         raise ChannelProcedureError(msg or "invalid channel request") from exc
 
@@ -151,6 +152,30 @@ def list_channel_members(caller_uid: int, wsid: int, cname: str) -> list[tuple]:
                     (caller_uid, wsid, cname),
                 )
                 return cur.fetchall()
+    except ChannelProcedureError:
+        raise
+    except psycopg2.Error as e:
+        _raise_channel_or_conflict(e)
+        raise
+
+
+def post_message(caller_uid: int, wsid: int, cname: str, content: str) -> tuple[int, datetime]:
+    """Run sp_post_message; return (mid, sent_time)."""
+    try:
+        with connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT * FROM sp_post_message(%s::INT, %s::INT, %s::TEXT, %s::TEXT)",
+                    (caller_uid, wsid, cname, content),
+                )
+                row = cur.fetchone()
+                if not row or row[0] is None:
+                    raise ChannelProcedureError("message post failed")
+                mid = int(row[0])
+                sent = row[1]
+                if not isinstance(sent, datetime):
+                    raise ChannelProcedureError("message post failed")
+                return mid, sent
     except ChannelProcedureError:
         raise
     except psycopg2.Error as e:

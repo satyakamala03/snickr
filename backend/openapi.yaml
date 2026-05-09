@@ -8,7 +8,7 @@ info:
     **Auth:** Login/register set a **session cookie** (`flask-session`). Mutating calls under `/api/*`
     (except register/login) must send **`X-CSRF-Token`** matching the JSON field returned from the last
     auth response. Swagger “Try it out” does not preserve cookies well — prefer **`curl -c/-b`** below.
-  version: 0.5.4
+  version: 0.6.0
 
 servers:
   - url: http://127.0.0.1:5000
@@ -27,6 +27,8 @@ tags:
     description: Message search (feature_doc §5.2 / §13)
   - name: invitations
     description: Inbox (pending channel invites; workspace slice reserved)
+  - name: messages
+    description: Channel message history and compose (feature_doc §5.2)
 
 components:
   schemas:
@@ -345,6 +347,42 @@ components:
           description: >-
             Channel creator — has bootstrap ChannelAccess (inviter_id = invitee_id = uid, accepted).
             See feature_doc §6 sp_list_channel_members.
+
+    MessageListItem:
+      type: object
+      required: [mid, uid, username, content, sent_time]
+      properties:
+        mid:
+          type: integer
+        uid:
+          type: integer
+        username:
+          type: string
+        content:
+          type: string
+        sent_time:
+          type: string
+          format: date-time
+          nullable: true
+
+    PostChannelMessageRequest:
+      type: object
+      required: [content]
+      properties:
+        content:
+          type: string
+          description: Non-empty after trim; stored as UTF-8 (Markdown allowed per §13).
+
+    PostChannelMessageResponse:
+      type: object
+      required: [mid, sent_time]
+      properties:
+        mid:
+          type: integer
+        sent_time:
+          type: string
+          format: date-time
+          nullable: true
 
     SearchHit:
       type: object
@@ -899,6 +937,142 @@ paths:
                 $ref: "#/components/schemas/ApiError"
         "404":
           description: Channel or workspace not accessible
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "503":
+          description: Database not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /api/workspaces/{wsid}/channels/{cname}/messages:
+    get:
+      tags: [messages]
+      summary: List messages (newest first, cursor pagination)
+      description: >-
+        Caller must have accepted workspace membership. Channel visibility matches **`GET .../channels`**:
+        **public** channels are readable by any accepted workspace member; **private**/**direct** require
+        **accepted** `ChannelAccess`. Rows are ordered by **`mid` descending**. **`before_mid`** (optional):
+        return only messages with **`mid` strictly less than** `before_mid` (older page). Use the smallest
+        **`mid`** from the previous response as the next cursor. **`limit`**: default 50, maximum 100.
+      parameters:
+        - in: path
+          name: wsid
+          required: true
+          schema:
+            type: integer
+        - in: path
+          name: cname
+          required: true
+          schema:
+            type: string
+        - in: query
+          name: before_mid
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+          description: Cursor — strictly older messages than this `mid`.
+        - in: query
+          name: limit
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        "200":
+          description: OK — newest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/MessageListItem"
+        "400":
+          description: Invalid `limit` or `before_mid`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "401":
+          description: Not logged in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          description: Workspace or channel not found / no access (no leak)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "503":
+          description: Database not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+    post:
+      tags: [messages]
+      summary: Post a message
+      description: >-
+        **`sp_post_message`**. Requires **accepted** `ChannelAccess` (pending invitees cannot post).
+        Public channels still require an accepted row — workspace-only visibility is not enough to post.
+        Session + **`X-CSRF-Token`**.
+      parameters:
+        - in: path
+          name: wsid
+          required: true
+          schema:
+            type: integer
+        - in: path
+          name: cname
+          required: true
+          schema:
+            type: string
+        - in: header
+          name: X-CSRF-Token
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PostChannelMessageRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PostChannelMessageResponse"
+        "400":
+          description: Validation or procedure rejection (e.g. empty body, unknown channel)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "401":
+          description: Not logged in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "403":
+          description: CSRF failed, or not an accepted channel member
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          description: No accepted workspace access
           content:
             application/json:
               schema:

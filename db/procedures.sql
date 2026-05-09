@@ -597,3 +597,61 @@ BEGIN
     ORDER BY u.uid ASC, u.username ASC;
 END;
 $$ LANGUAGE plpgsql;
+
+
+-- Insert a channel message. Caller must have accepted ChannelAccess for the channel (§6 / §13).
+CREATE OR REPLACE FUNCTION sp_post_message(
+    _caller_uid INT,
+    _wsid INT,
+    _cname TEXT,
+    _content TEXT
+) RETURNS TABLE(out_mid INT, out_sent_time TIMESTAMP) AS $$
+DECLARE
+    canon TEXT;
+    txt TEXT;
+BEGIN
+    txt := trim(coalesce(_content, ''));
+    IF txt = '' THEN
+        RAISE EXCEPTION 'message content cannot be empty'
+            USING ERRCODE = 'P0001';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM WorkspaceAccess wa
+        JOIN "User" u ON lower(trim(u.email)) = lower(trim(wa.invitee_email))
+        WHERE wa.wsid = _wsid
+          AND wa.status = 'accepted'
+          AND u.uid = _caller_uid
+    ) THEN
+        RAISE EXCEPTION 'not an accepted workspace member'
+            USING ERRCODE = 'P0001';
+    END IF;
+
+    SELECT ch.cname INTO canon
+    FROM Channel ch
+    WHERE ch.wsid = _wsid
+      AND lower(trim(ch.cname)) = lower(trim(left(trim(coalesce(_cname, '')), 100)));
+
+    IF canon IS NULL THEN
+        RAISE EXCEPTION 'channel not found'
+            USING ERRCODE = 'P0001';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM ChannelAccess ca
+        WHERE ca.cname = canon
+          AND ca.wsid = _wsid
+          AND ca.invitee_id = _caller_uid
+          AND ca.status = 'accepted'
+    ) THEN
+        RAISE EXCEPTION 'not an accepted channel member'
+            USING ERRCODE = 'P0001';
+    END IF;
+
+    RETURN QUERY
+    INSERT INTO Message (cname, wsid, uid, content)
+    VALUES (canon, _wsid, _caller_uid, txt)
+    RETURNING Message.mid, Message.sent_time;
+END;
+$$ LANGUAGE plpgsql;
