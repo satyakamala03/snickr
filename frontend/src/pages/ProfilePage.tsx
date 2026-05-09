@@ -21,6 +21,7 @@ export function ProfilePage() {
   const [nickname, setNickname] = useState(user?.nickname ?? "");
   const [savingNick, setSavingNick] = useState(false);
 
+  const [currentPw, setCurrentPw] = useState("");
   const [pw, setPw] = useState("");
   const [pw2, setPw2] = useState("");
   const [savingPw, setSavingPw] = useState(false);
@@ -45,10 +46,11 @@ export function ProfilePage() {
   };
 
   const updatePw = async () => {
-    if (!pw || pw !== pw2) return;
+    if (!currentPw || !pw || pw !== pw2) return;
     setSavingPw(true);
     try {
-      await api.updateMe({ password: pw });
+      await api.updateMe({ current_password: currentPw, password: pw });
+      setCurrentPw("");
       setPw("");
       setPw2("");
       notifications.show({ title: "Password updated", message: "Use it next time you log in.", color: "indigo" });
@@ -114,6 +116,11 @@ export function ProfilePage() {
         </Title>
         <Stack gap="sm">
           <PasswordInput
+            placeholder="Current password"
+            value={currentPw}
+            onChange={(e) => setCurrentPw(e.currentTarget.value)}
+          />
+          <PasswordInput
             placeholder="New password"
             value={pw}
             onChange={(e) => setPw(e.currentTarget.value)}
@@ -125,7 +132,7 @@ export function ProfilePage() {
           />
           <Button
             onClick={updatePw}
-            disabled={!pw || pw !== pw2}
+            disabled={!currentPw || !pw || pw !== pw2}
             loading={savingPw}
             variant={pw && pw === pw2 ? "filled" : "light"}
             style={{ alignSelf: "flex-start" }}

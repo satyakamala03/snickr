@@ -365,7 +365,7 @@ export function searchMessages(q: string, wsid?: number, limit = 50) {
 // ── Profile ───────────────────────────────────────────────────────────────────
 
 /** Update the current user's nickname and/or password. */
-export function updateMe(patch: { nickname?: string; password?: string }) {
+export function updateMe(patch: { nickname?: string; password?: string; current_password?: string }) {
   return apiFetch<{ ok: true }>("/api/me", {
     method: "PATCH",
     body: JSON.stringify(patch),
