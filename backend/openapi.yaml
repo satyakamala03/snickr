@@ -8,7 +8,7 @@ info:
     **Auth:** Login/register set a **session cookie** (`flask-session`). Mutating calls under `/api/*`
     (except register/login) must send **`X-CSRF-Token`** matching the JSON field returned from the last
     auth response. Swagger “Try it out” does not preserve cookies well — prefer **`curl -c/-b`** below.
-  version: 0.3.0
+  version: 0.5.4
 
 servers:
   - url: http://127.0.0.1:5000
@@ -21,6 +21,12 @@ tags:
     description: Authentication (session cookie + CSRF header)
   - name: workspaces
     description: Workspaces (list, create, detail, members)
+  - name: channels
+    description: Channels under a workspace (feature_doc §5.2)
+  - name: search
+    description: Message search (feature_doc §5.2 / §13)
+  - name: invitations
+    description: Inbox (pending channel invites; workspace slice reserved)
 
 components:
   schemas:
@@ -169,6 +175,196 @@ components:
       properties:
         wsid:
           type: integer
+
+    ChannelSummary:
+      type: object
+      required: [cname, type]
+      properties:
+        cname:
+          type: string
+        type:
+          type: string
+          enum: [public, private, direct]
+
+    CreatePublicChannelBody:
+      type: object
+      required: [cname, type]
+      properties:
+        type:
+          type: string
+          enum: [public]
+        cname:
+          type: string
+
+    CreatePrivateChannelBody:
+      type: object
+      required: [cname, type, members]
+      properties:
+        type:
+          type: string
+          enum: [private]
+        cname:
+          type: string
+        members:
+          type: array
+          items:
+            type: integer
+          description: >-
+            Other workspace members to invite; each gets pending ChannelAccess until accept (§13).
+
+    CreateDirectChannelBody:
+      type: object
+      required: [type, other_uid]
+      properties:
+        type:
+          type: string
+          enum: [direct]
+        other_uid:
+          type: integer
+          description: Other participant; both users are accepted immediately (§13).
+        cname:
+          type: string
+          nullable: true
+          description: Optional; server may assign if omitted.
+
+    ChannelCreateRequest:
+      oneOf:
+        - $ref: "#/components/schemas/CreatePublicChannelBody"
+        - $ref: "#/components/schemas/CreatePrivateChannelBody"
+        - $ref: "#/components/schemas/CreateDirectChannelBody"
+      discriminator:
+        propertyName: type
+        mapping:
+          public: "#/components/schemas/CreatePublicChannelBody"
+          private: "#/components/schemas/CreatePrivateChannelBody"
+          direct: "#/components/schemas/CreateDirectChannelBody"
+
+    CreateChannelResponse:
+      type: object
+      required: [cname, type]
+      properties:
+        cname:
+          type: string
+        type:
+          type: string
+          enum: [public, private, direct]
+
+    ChannelInviteRequest:
+      type: object
+      required: [invitee_uid]
+      properties:
+        invitee_uid:
+          type: integer
+
+    InvitationsResponse:
+      type: object
+      required: [workspace, channel]
+      properties:
+        workspace:
+          type: array
+          description: Workspace invites (empty until workspace invite API is implemented)
+          items:
+            $ref: "#/components/schemas/WorkspaceInvitationItem"
+        channel:
+          type: array
+          items:
+            $ref: "#/components/schemas/ChannelInvitationItem"
+
+    WorkspaceInvitationItem:
+      type: object
+      description: Pending or historical workspace invite row (reserved for future endpoint)
+      properties:
+        wsid:
+          type: integer
+        wsname:
+          type: string
+        inviter_username:
+          type: string
+        sent_time:
+          type: string
+          format: date-time
+        status:
+          type: string
+        update_time:
+          type: string
+          format: date-time
+          nullable: true
+
+    ChannelInvitationItem:
+      type: object
+      required: [wsid, wsname, cname, inviter_username, sent_time, status]
+      properties:
+        wsid:
+          type: integer
+        wsname:
+          type: string
+        cname:
+          type: string
+        inviter_username:
+          type: string
+        sent_time:
+          type: string
+          format: date-time
+        status:
+          type: string
+          example: pending
+        update_time:
+          type: string
+          format: date-time
+          nullable: true
+
+    ChannelInviteRespondRequest:
+      type: object
+      required: [wsid, cname, sent_time, action]
+      properties:
+        wsid:
+          type: integer
+        cname:
+          type: string
+        sent_time:
+          type: string
+          format: date-time
+          description: Must match the pending ChannelAccess row returned from GET /api/invitations.
+        action:
+          type: string
+          enum: [accept, reject]
+
+    ChannelMember:
+      type: object
+      required: [uid, username, nickname, is_owner]
+      properties:
+        uid:
+          type: integer
+        username:
+          type: string
+        nickname:
+          type: string
+          nullable: true
+        is_owner:
+          type: boolean
+          description: >-
+            Channel creator — has bootstrap ChannelAccess (inviter_id = invitee_id = uid, accepted).
+            See feature_doc §6 sp_list_channel_members.
+
+    SearchHit:
+      type: object
+      required: [mid, wsid, cname, uid, username, content, sent_time]
+      properties:
+        mid:
+          type: integer
+        wsid:
+          type: integer
+        cname:
+          type: string
+        uid:
+          type: integer
+        username:
+          type: string
+        content:
+          type: string
+        sent_time:
+          type: string
+          format: date-time
 
 paths:
   /api/health:
@@ -374,7 +570,10 @@ paths:
     post:
       tags: [workspaces]
       summary: Create workspace
-      description: Requires session cookie + X-CSRF-Token. Runs sp_create_workspace.
+      description: |
+        Requires session cookie + X-CSRF-Token. Runs `sp_create_workspace`, which also creates
+        default public channel `general` (creator is self-accepted). For databases created before
+        that behavior, run `SELECT sp_backfill_workspace_general_channels();` once in psql.
       parameters:
         - in: header
           name: X-CSRF-Token
@@ -482,6 +681,376 @@ paths:
                 $ref: "#/components/schemas/ApiError"
         "404":
           description: No access or workspace missing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "503":
+          description: Database not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /api/workspaces/{wsid}/channels:
+    get:
+      tags: [channels]
+      summary: List visible channels
+      description: >-
+        Channels the caller has access to (`[{cname, type}]`), sorted by `cname` ascending (feature_doc §3).
+        Caller must have accepted workspace membership or **404**.
+      parameters:
+        - in: path
+          name: wsid
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ChannelSummary"
+        "401":
+          description: Not logged in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          description: No accepted workspace access (same message if ws missing — no leak)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "503":
+          description: Database not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+    post:
+      tags: [channels]
+      summary: Create channel (public, private, or direct)
+      description: >-
+        Body discriminates on **`type`** (feature_doc §5.2 **Channel POST bodies**).
+        Requires session cookie + **X-CSRF-Token**.
+      parameters:
+        - in: path
+          name: wsid
+          required: true
+          schema:
+            type: integer
+        - in: header
+          name: X-CSRF-Token
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChannelCreateRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateChannelResponse"
+        "400":
+          description: Validation or procedure rejection
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "401":
+          description: Not logged in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "403":
+          description: CSRF failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          description: No accepted workspace access
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "503":
+          description: Database not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /api/workspaces/{wsid}/channels/{cname}/members:
+    get:
+      tags: [channels]
+      summary: List channel members
+      description: >-
+        Requires session. Caller must have accepted workspace membership.
+        **`sp_list_channel_members`**: **`public`** lists all accepted workspace members;
+        **`private`/`direct`** lists **`accepted`** `ChannelAccess` invitees only.
+        **`404`** if workspace/channel inaccessible or caller cannot view channel (no leak).
+      parameters:
+        - in: path
+          name: wsid
+          required: true
+          schema:
+            type: integer
+        - in: path
+          name: cname
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ChannelMember"
+        "401":
+          description: Not logged in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          description: Workspace or channel not found / no access
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "503":
+          description: Database not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /api/workspaces/{wsid}/channels/{cname}/invitations:
+    post:
+      tags: [channels]
+      summary: Invite workspace member to channel
+      description: >-
+        Inserts pending `ChannelAccess` (feature_doc §5.2). **Public:** any accepted workspace member may invite.
+        **Private:** caller must be a **workspace admin** or the **channel creator**. **Direct:** not supported.
+        Cannot invite someone who already has **accepted** access; at most one **pending** invite per invitee per channel.
+        Requires session + CSRF.
+      parameters:
+        - in: path
+          name: wsid
+          required: true
+          schema:
+            type: integer
+        - in: path
+          name: cname
+          required: true
+          schema:
+            type: string
+        - in: header
+          name: X-CSRF-Token
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChannelInviteRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "400":
+          description: Validation or procedure rejection
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "401":
+          description: Not logged in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "403":
+          description: CSRF failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          description: Channel or workspace not accessible
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "503":
+          description: Database not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /api/invitations:
+    get:
+      tags: [invitations]
+      summary: List invitations (inbox)
+      description: >-
+        Pending channel invites for the logged-in user (`ChannelAccess` pending, non-direct).
+        Workspace array is empty until workspace invitations are implemented.
+      parameters:
+        - in: query
+          name: include
+          required: false
+          schema:
+            type: string
+            enum: [pending]
+          description: Reserved; only `pending` is supported (default).
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InvitationsResponse"
+        "400":
+          description: Invalid query
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "401":
+          description: Not logged in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "503":
+          description: Database not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /api/invitations/channel:
+    post:
+      tags: [invitations]
+      summary: Accept or reject a channel invitation
+      description: >-
+        Calls `sp_respond_channel_invite`. `sent_time` must match the pending row exactly. Requires session + CSRF.
+      parameters:
+        - in: header
+          name: X-CSRF-Token
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChannelInviteRespondRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "400":
+          description: Validation or procedure rejection
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "401":
+          description: Not logged in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "403":
+          description: CSRF failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "503":
+          description: Database not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /api/search/messages:
+    get:
+      tags: [search]
+      summary: Search messages (workspace-scoped or all my workspaces)
+      description: |
+        **feature_doc §5.2 / §13:** **`q`** required (non-empty after trim). Omit **`wsid`** for all accepted workspaces;
+        include **`wsid`** for one workspace — **404** if caller lacks accepted access (anti-leak).
+      parameters:
+        - in: query
+          name: q
+          required: true
+          schema:
+            type: string
+          description: Required search substring (ILIKE match).
+        - in: query
+          name: wsid
+          required: false
+          schema:
+            type: integer
+          description: Optional workspace scope; omit = all accessible workspaces.
+        - in: query
+          name: limit
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+          description: Page size (server default and max enforced).
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/SearchHit"
+        "400":
+          description: Missing or blank q
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "401":
+          description: Not logged in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          description: wsid provided but caller has no accepted workspace access
           content:
             application/json:
               schema:

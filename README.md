@@ -151,7 +151,9 @@ export DATABASE_URL='postgresql://...'
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f ../db/procedures.sql
 ```
 
-Smoke flow (cookie jar + **`X-CSRF-Token`** from login/register/me): **`POST /api/workspaces`** → **`GET /api/workspaces`** → **`GET /api/workspaces/<wsid>`** → **`GET /api/workspaces/<wsid>/members`**.
+Smoke flow (cookie jar + **`X-CSRF-Token`** from login/register/me): **`POST /api/workspaces`** → **`GET /api/workspaces`** → **`GET /api/workspaces/<wsid>`** → **`GET /api/workspaces/<wsid>/members`**. New workspaces include **`GET .../<wsid>/channels`** entry **`general`** (public) automatically—no separate channel create needed.
+
+**Legacy DB:** After updating **`db/procedures.sql`**, run **`SELECT sp_backfill_workspace_general_channels();`** once so older workspaces without **`general`** get the channel (returns number of workspaces patched).
 
 **macOS note:** GNU **`head -n -1`** is not supported on BSD `head`. Split **`curl -w "\n%{http_code}"`** output with **`sed '$d'`** (body) and **`tail -n 1`** (status code):
 
@@ -174,3 +176,153 @@ curl -sS -b "$COOKIE" "$BASE/api/workspaces/$WSID/members" | jq .
 ```
 
 If **`WSID`** is empty, **`/members`** will 404 — fix the **`BODY`**/`jq` step first, or read **`wsid`** from **`GET /api/workspaces`**.
+
+---
+
+## Backend (Steps 4–6): channels (public, private, direct)
+
+Re-apply **`db/procedures.sql`** after pulling (`sp_create_public_channel`, `sp_create_private_channel`, `sp_create_direct_channel`).
+
+**Endpoints**
+
+| Method | Path | Notes |
+|--------|------|--------|
+| `GET` | `/api/workspaces/<wsid>/channels` | `[{ "cname", "type" }]` sorted for sidebar |
+| `GET` | `/api/workspaces/<wsid>/channels/<cname>/members` | `[{ "uid", "username", "nickname", "is_owner" }]` via **`sp_list_channel_members`** |
+| `POST` | `/api/workspaces/<wsid>/channels` | Body discriminates on **`type`** (`public` / `private` / `direct`) — see **`feature_doc.md`** §5.2 **Channel POST bodies** — requires **`X-CSRF-Token`** |
+
+**Bodies (quick reference)**
+
+- **Public:** `{ "cname": "announcements", "type": "public" }` (example name; **`general`** already exists from workspace creation—duplicate **`general`** → **`400`**)
+- **Private:** `{ "cname": "secret", "type": "private", "members": [<uid>, …] }` — creator accepted immediately; listed ids **pending** until inbox accept.
+- **Direct:** `{ "type": "direct", "other_uid": <uid> }` optional **`cname`**; otherwise server assigns `dm-w<wsid>-u<min>-u<max>`; **both** participants **accepted** immediately (§13). Same pair + workspace returns existing DM **`cname`** (idempotent).
+
+Duplicate **`cname`** (case-insensitive, same workspace) → **`400`** `CHANNEL_CREATE_FAILED`.
+
+```bash
+BASE=http://127.0.0.1:5000
+COOKIE=cookies.txt
+# obtain TOKEN via register/login/me first — same pattern as Step 3
+
+curl -sS -b "$COOKIE" "$BASE/api/workspaces/$WSID/channels" | jq .
+
+curl -sS -b "$COOKIE" "$BASE/api/workspaces/$WSID/channels/general/members" | jq .
+
+curl -sS -b "$COOKIE" -c "$COOKIE" -X POST "$BASE/api/workspaces/$WSID/channels" \
+  -H "Content-Type: application/json" \
+  -H "X-CSRF-Token: $TOKEN" \
+  -d '{"cname":"announcements","type":"public"}' | jq .
+
+curl -sS -b "$COOKIE" -c "$COOKIE" -X POST "$BASE/api/workspaces/$WSID/channels" \
+  -H "Content-Type: application/json" \
+  -H "X-CSRF-Token: $TOKEN" \
+  -d "{\"type\":\"direct\",\"other_uid\":2}" | jq .
+```
+
+There is **no** **`GET .../channels/:cname`** — open messages via **`GET .../channels/:cname/messages`** when ready (messages milestone).
+
+### Channel invitations QA (manual `curl`)
+
+Behavior matches **`feature_doc.md`** §5.2 / §6 and **`backend/openapi.yaml`**: pending **`ChannelAccess`** for **public** and **private** channels only; **direct** channels reject invites.
+
+| Rule | Behavior |
+|------|----------|
+| **Public** | Any **accepted workspace member** may invite another accepted member. |
+| **Private** | Only a **workspace admin** or the **channel creator** may invite. |
+| **Duplicates** | At most **one pending** invite per **(invitee, channel)**; cannot invite someone who already has **accepted** membership. |
+| **CSRF** | After login, **`GET /api/auth/me`** (or register with **`-c`/`-b`**) and send **`X-CSRF-Token`** on every **`POST`** below. Unauthenticated **`POST`** without a session token returns **`403`** `CSRF_FAILED` (CSRF runs before auth). |
+| **Cookies** | Use **`-c`** on **login** so **`/me`** and invites use the **same** jar as the authenticated user. |
+
+**Prerequisites**
+
+1. Load procedures: `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/procedures.sql`
+2. Flask running with a valid **`DATABASE_URL`**
+3. Two users that are **accepted** members of the same workspace (**`WorkspaceAccess.status = 'accepted'`**). Workspace invite API may still be pending; use SQL in dev if needed.
+
+**Example: two testers** (replace passwords; use **fresh** usernames/emails if registers collide)
+
+```bash
+setopt interactivecomments   # zsh: safe to paste lines starting with #
+export BASE=http://127.0.0.1:5000
+export WSID=2                # your workspace
+
+curl -sS -X POST "$BASE/api/auth/register" -H "Content-Type: application/json" \
+  -d '{"email":"qa_u1@example.com","username":"qa_u1","password":"pass123"}' | jq .
+
+curl -sS -X POST "$BASE/api/auth/register" -H "Content-Type: application/json" \
+  -d '{"email":"qa_u2@example.com","username":"qa_u2","password":"pass123"}' | jq .
+
+curl -sS -c /tmp/u1.cookies -X POST "$BASE/api/auth/login" \
+  -H "Content-Type: application/json" \
+  -d '{"username_or_email":"qa_u1","password":"pass123"}' | jq .
+
+curl -sS -c /tmp/u2.cookies -X POST "$BASE/api/auth/login" \
+  -H "Content-Type: application/json" \
+  -d '{"username_or_email":"qa_u2","password":"pass123"}' | jq .
+
+CSRF1=$(curl -sS -b /tmp/u1.cookies "$BASE/api/auth/me" | jq -r .csrf_token)
+CSRF2=$(curl -sS -b /tmp/u2.cookies "$BASE/api/auth/me" | jq -r .csrf_token)
+UID1=$(curl -sS -b /tmp/u1.cookies "$BASE/api/auth/me" | jq -r .uid)
+UID2=$(curl -sS -b /tmp/u2.cookies "$BASE/api/auth/me" | jq -r .uid)
+echo "UID1=$UID1 UID2=$UID2"
+```
+
+Ensure **`qa_u1`** and **`qa_u2`** have accepted **`WorkspaceAccess`** for **`$WSID`**; for **private** channel invites, **`qa_u1`** must be an **admin** or the **creator** of that channel.
+
+**Happy path**
+
+```bash
+curl -i -sS -b /tmp/u1.cookies -X POST "$BASE/api/workspaces/$WSID/channels/team/invitations" \
+  -H "Content-Type: application/json" \
+  -H "X-CSRF-Token: $CSRF1" \
+  -d "{\"invitee_uid\": $UID2}"
+# expect 200 {"ok":true}
+
+curl -sS -b /tmp/u2.cookies "$BASE/api/invitations?include=pending" | jq .
+
+ST=$(curl -sS -b /tmp/u2.cookies "$BASE/api/invitations?include=pending" \
+  | jq -r --argjson w "$WSID" '.channel[] | select(.wsid==$w and .cname=="team") | .sent_time' | head -n1)
+
+curl -i -sS -b /tmp/u2.cookies -X POST "$BASE/api/invitations/channel" \
+  -H "Content-Type: application/json" \
+  -H "X-CSRF-Token: $CSRF2" \
+  -d "{\"wsid\":$WSID,\"cname\":\"team\",\"sent_time\":\"$ST\",\"action\":\"accept\"}"
+# expect 200 {"ok":true}
+
+curl -sS -b /tmp/u2.cookies "$BASE/api/workspaces/$WSID/channels" | jq .
+curl -sS -b /tmp/u2.cookies "$BASE/api/workspaces/$WSID/channels/team/members" | jq .
+```
+
+Use the **exact** **`sent_time`** string from the inbox JSON in the accept/reject body (`isoformat` from Postgres; no rounding).
+
+**Reject path** — invite again (or use another channel/user), **before** accept:
+
+```bash
+ST=$(curl -sS -b /tmp/u2.cookies "$BASE/api/invitations?include=pending" \
+  | jq -r '.channel[0].sent_time')
+curl -i -sS -b /tmp/u2.cookies -X POST "$BASE/api/invitations/channel" \
+  -H "Content-Type: application/json" \
+  -H "X-CSRF-Token: $CSRF2" \
+  -d "{\"wsid\":$WSID,\"cname\":\"team\",\"sent_time\":\"$ST\",\"action\":\"reject\"}"
+```
+
+If there is **no** pending row, **`ST`** is empty and the API returns **`400`** validation on **`sent_time`** (expected).
+
+**Negative checks (sanity)**
+
+| Check | Expect |
+|-------|--------|
+| Invite same user again after **accept** | **`400`** — already a member |
+| Invite on a **direct** channel **`cname`** | **`400`** — cannot invite to DM |
+| **`invitee_uid`** = caller | **`400`** — invalid invitee |
+| Second **pending** for same invitee+channel | **`400`** — duplicate pending |
+
+**Automated smoke (no DB)**
+
+```bash
+cd backend
+pip install -e ".[dev]"
+pytest -v tests/
+```
+
+Full **HTTP + Postgres** flow remains manual or a future integration test with **`DATABASE_URL`**.
