@@ -130,8 +130,18 @@ export function WorkspaceSidebar() {
 
   const closeDmModal = () => { setDmModal(false); setSelectedUid(null); };
 
-  // Other workspace members (exclude self).
-  const otherMembers = members.filter((m) => m.uid !== user?.uid);
+  // Existing DM channel names (sorted "userA-userB") used to skip members already in a DM.
+  const existingDmCnames = new Set(
+    channels.filter((c) => c.type === "direct").map((c) => c.cname),
+  );
+
+  // Other workspace members eligible for a new DM (exclude self and existing DM partners).
+  const otherMembers = members.filter((m) => {
+    if (m.uid === user?.uid) return false;
+    if (!user) return true;
+    const dmCname = [user.username, m.username].sort().join("-");
+    return !existingDmCnames.has(dmCname);
+  });
 
   const handleStartDm = async (e: React.FormEvent) => {
     e.preventDefault();
