@@ -222,6 +222,56 @@ END;
 $$ LANGUAGE plpgsql;
 
 
+-- Promote an accepted workspace member to workspace admin. Caller must be admin; idempotent (ON CONFLICT DO NOTHING).
+CREATE OR REPLACE FUNCTION sp_promote_admin(
+    _caller_uid INT,
+    _wsid INT,
+    _target_uid INT
+) RETURNS VOID AS $$
+DECLARE
+    ts TIMESTAMP := CURRENT_TIMESTAMP;
+BEGIN
+    IF _target_uid IS NULL THEN
+        RAISE EXCEPTION 'target uid is required'
+            USING ERRCODE = 'P0001';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM "User" WHERE uid = _caller_uid
+    ) THEN
+        RAISE EXCEPTION 'caller not found'
+            USING ERRCODE = 'P0001';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM Workspace w
+        JOIN Admins a ON a.wsid = w.wsid AND a.admin_id = _caller_uid
+        WHERE w.wsid = _wsid
+    ) THEN
+        RAISE EXCEPTION 'not a workspace admin'
+            USING ERRCODE = 'P0001';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM WorkspaceAccess wa
+        JOIN "User" u ON lower(trim(u.email)) = lower(trim(wa.invitee_email))
+        WHERE wa.wsid = _wsid
+          AND wa.status = 'accepted'
+          AND u.uid = _target_uid
+    ) THEN
+        RAISE EXCEPTION 'target is not an accepted workspace member'
+            USING ERRCODE = 'P0001';
+    END IF;
+
+    INSERT INTO Admins (admin_id, wsid, grantor_id, sent_time)
+    VALUES (_target_uid, _wsid, _caller_uid, ts)
+    ON CONFLICT (admin_id, wsid) DO NOTHING;
+END;
+$$ LANGUAGE plpgsql;
+
+
 CREATE OR REPLACE FUNCTION sp_create_public_channel(
     _caller_uid INT,
     _wsid INT,

@@ -16,6 +16,7 @@ from app.routes.auth import bp as auth_bp
 from app.routes.channels import bp as channels_bp
 from app.routes.invitations import bp as invitations_bp
 from app.routes.messages import bp as messages_bp
+from app.routes.search import bp as search_bp
 from app.routes.workspaces import bp as workspaces_bp
 
 
@@ -52,6 +53,7 @@ def create_app() -> Flask:
     app.register_blueprint(workspaces_bp)
     app.register_blueprint(channels_bp)
     app.register_blueprint(messages_bp)
+    app.register_blueprint(search_bp)
     app.register_blueprint(invitations_bp)
 
     return app

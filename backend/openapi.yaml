@@ -8,7 +8,7 @@ info:
     **Auth:** Login/register set a **session cookie** (`flask-session`). Mutating calls under `/api/*`
     (except register/login) must send **`X-CSRF-Token`** matching the JSON field returned from the last
     auth response. Swagger “Try it out” does not preserve cookies well — prefer **`curl -c/-b`** below.
-  version: 0.7.0
+  version: 0.9.0
 
 servers:
   - url: http://127.0.0.1:5000
@@ -20,7 +20,7 @@ tags:
   - name: auth
     description: Authentication (session cookie + CSRF header)
   - name: workspaces
-    description: Workspaces (list, create, detail, members)
+    description: Workspaces (list, create, detail, members, invites, promote admin)
   - name: channels
     description: Channels under a workspace (feature_doc §5.2)
   - name: search
@@ -266,6 +266,14 @@ components:
           type: string
           format: email
           description: Normalized in DB (trim + lower-case). Duplicate pending rows allowed (re-send).
+
+    PromoteAdminRequest:
+      type: object
+      required: [target_uid]
+      properties:
+        target_uid:
+          type: integer
+          description: User id of an accepted workspace member to promote (`sp_promote_admin`; idempotent).
 
     InvitationsResponse:
       type: object
@@ -810,6 +818,62 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApiError"
 
+  /api/workspaces/{wsid}/admins:
+    post:
+      tags: [workspaces]
+      summary: Promote workspace member to admin
+      description: >-
+        Calls `sp_promote_admin`. **Workspace admins only.** Target must have **accepted** workspace membership.
+        Idempotent if target is already admin (`ON CONFLICT DO NOTHING`). Requires session + CSRF.
+      parameters:
+        - in: path
+          name: wsid
+          required: true
+          schema:
+            type: integer
+        - in: header
+          name: X-CSRF-Token
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PromoteAdminRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "400":
+          description: Validation or procedure rejection (not admin, target not accepted member, etc.)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "401":
+          description: Not logged in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "403":
+          description: CSRF failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "503":
+          description: Database not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
   /api/workspaces/{wsid}/channels:
     get:
       tags: [channels]
@@ -1312,6 +1376,10 @@ paths:
       description: |
         **feature_doc §5.2 / §13:** **`q`** required (non-empty after trim). Omit **`wsid`** for all accepted workspaces;
         include **`wsid`** for one workspace — **404** if caller lacks accepted access (anti-leak).
+
+        Matching: substring **`ILIKE`** with **`ESCAPE '\\'`** (literal `%`, `_`, `\` in **`q`** are escaped).
+
+        Ordering: **`sent_time`** descending, then **`mid`** descending (stable tie-break).
       parameters:
         - in: query
           name: q
@@ -1331,7 +1399,8 @@ paths:
           schema:
             type: integer
             minimum: 1
-          description: Page size (server default and max enforced).
+            maximum: 100
+          description: Page size (default 50; maximum 100, same as channel message history).
       responses:
         "200":
           description: OK

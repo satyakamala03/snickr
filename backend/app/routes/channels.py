@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from flask import Blueprint, jsonify, request, session
 
+from app.access import verify_workspace_access
 from app.auth import login_required
 from app.db import connection, get_pool
 from app.json_errors import json_error
@@ -29,29 +30,6 @@ def _uid() -> int:
     return int(session["uid"])
 
 
-def _accepted_workspace_clause():
-    return """
-        JOIN WorkspaceAccess wa ON wa.wsid = w.wsid AND wa.status = 'accepted'
-        JOIN "User" u ON lower(trim(u.email)) = lower(trim(wa.invitee_email))
-        AND u.uid = %s
-    """
-
-
-def _verify_workspace_access(uid: int, wsid: int) -> bool:
-    with connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                f"""
-                SELECT 1 FROM Workspace w
-                {_accepted_workspace_clause()}
-                WHERE w.wsid = %s
-                LIMIT 1
-                """,
-                (uid, wsid),
-            )
-            return cur.fetchone() is not None
-
-
 @bp.get("/<int:wsid>/channels")
 @login_required
 def list_channels(wsid: int):
@@ -60,20 +38,11 @@ def list_channels(wsid: int):
         return err
     uid = _uid()
 
+    if not verify_workspace_access(uid, wsid):
+        return json_error("Workspace not found", "NOT_FOUND", 404)
+
     with connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                f"""
-                SELECT 1 FROM Workspace w
-                {_accepted_workspace_clause()}
-                WHERE w.wsid = %s
-                LIMIT 1
-                """,
-                (uid, wsid),
-            )
-            if cur.fetchone() is None:
-                return json_error("Workspace not found", "NOT_FOUND", 404)
-
             cur.execute(
                 """
                 SELECT ch.cname, ch.type
@@ -107,7 +76,7 @@ def channel_members(wsid: int, cname: str):
         return err
     uid = _uid()
 
-    if not _verify_workspace_access(uid, wsid):
+    if not verify_workspace_access(uid, wsid):
         return json_error("Workspace not found", "NOT_FOUND", 404)
 
     try:
@@ -135,7 +104,7 @@ def invite_channel_member(wsid: int, cname: str):
         return err
     uid = _uid()
 
-    if not _verify_workspace_access(uid, wsid):
+    if not verify_workspace_access(uid, wsid):
         return json_error("Workspace not found", "NOT_FOUND", 404)
 
     data = request.get_json(silent=True)
@@ -176,7 +145,7 @@ def create_channel(wsid: int):
         return err
     uid = _uid()
 
-    if not _verify_workspace_access(uid, wsid):
+    if not verify_workspace_access(uid, wsid):
         return json_error("Workspace not found", "NOT_FOUND", 404)
 
     data = request.get_json(silent=True)

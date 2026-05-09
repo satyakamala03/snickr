@@ -6,6 +6,7 @@ from datetime import datetime
 
 from flask import Blueprint, jsonify, request, session
 
+from app.access import accepted_workspace_join_sql
 from app.auth import login_required
 from app.db import connection, get_pool
 from app.json_errors import json_error
@@ -13,6 +14,7 @@ from app.procedures import (
     WorkspaceProcedureError,
     create_workspace as sp_create_workspace,
     invite_to_workspace as sp_invite_to_workspace,
+    promote_admin as sp_promote_admin,
 )
 
 bp = Blueprint("workspaces", __name__, url_prefix="/api/workspaces")
@@ -34,15 +36,6 @@ def _iso(dt: datetime | None) -> str | None:
     return dt.isoformat(timespec="seconds")
 
 
-def _accepted_workspace_clause():
-    """Join WorkspaceAccess to caller via normalized email match."""
-    return """
-        JOIN WorkspaceAccess wa ON wa.wsid = w.wsid AND wa.status = 'accepted'
-        JOIN "User" u ON lower(trim(u.email)) = lower(trim(wa.invitee_email))
-        AND u.uid = %s
-    """
-
-
 @bp.get("")
 @login_required
 def list_workspaces():
@@ -58,7 +51,7 @@ def list_workspaces():
                     CASE WHEN a.admin_id IS NOT NULL THEN 'admin' ELSE 'member' END AS role,
                     COALESCE(wa.update_time, wa.sent_time) AS joined_at
                 FROM Workspace w
-                {_accepted_workspace_clause()}
+                {accepted_workspace_join_sql()}
                 LEFT JOIN Admins a ON a.admin_id = u.uid AND a.wsid = w.wsid
                 ORDER BY w.wsname ASC
                 """,
@@ -130,6 +123,29 @@ def invite_to_workspace_route(wsid: int):
     return jsonify({"ok": True}), 200
 
 
+@bp.post("/<int:wsid>/admins")
+@login_required
+def promote_workspace_admin_route(wsid: int):
+    err = _require_db()
+    if err:
+        return err
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return json_error("Expected JSON object body", "BAD_REQUEST", 400)
+
+    target_uid = data.get("target_uid")
+    if type(target_uid) is not int or target_uid <= 0:
+        return json_error("target_uid is required as a positive integer", "VALIDATION_ERROR", 400)
+
+    try:
+        sp_promote_admin(_uid(), wsid, target_uid)
+    except WorkspaceProcedureError as e:
+        return json_error(e.message, "ADMIN_PROMOTE_FAILED", 400)
+
+    return jsonify({"ok": True}), 200
+
+
 @bp.get("/<int:wsid>")
 @login_required
 def workspace_detail(wsid: int):
@@ -144,7 +160,7 @@ def workspace_detail(wsid: int):
                 SELECT w.wsid, w.wsname, w.description,
                     CASE WHEN a.admin_id IS NOT NULL THEN 'admin' ELSE 'member' END AS role
                 FROM Workspace w
-                {_accepted_workspace_clause()}
+                {accepted_workspace_join_sql()}
                 LEFT JOIN Admins a ON a.admin_id = u.uid AND a.wsid = w.wsid
                 WHERE w.wsid = %s
                 """,
@@ -181,7 +197,7 @@ def workspace_members(wsid: int):
                 f"""
                 SELECT 1
                 FROM Workspace w
-                {_accepted_workspace_clause()}
+                {accepted_workspace_join_sql()}
                 WHERE w.wsid = %s
                 LIMIT 1
                 """,

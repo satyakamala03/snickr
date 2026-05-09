@@ -41,6 +41,19 @@ def _raise_workspace_invite(exc: psycopg2.Error) -> None:
         raise WorkspaceProcedureError(msg or "invalid workspace invite request") from exc
 
 
+def _raise_admin_promote(exc: psycopg2.Error) -> None:
+    msg = exc.diag.message_primary if exc.diag else str(exc)
+    code = getattr(exc, "pgcode", None)
+    ml = (msg or "").lower()
+    if code == "P0001" or (
+        "caller not found" in ml
+        or "not a workspace admin" in ml
+        or "target is not an accepted workspace member" in ml
+        or "target uid is required" in ml
+    ):
+        raise WorkspaceProcedureError(msg or "invalid admin promote request") from exc
+
+
 def create_workspace(caller_uid: int, wsname: str, description: str | None) -> int:
     """Run sp_create_workspace (Workspace + membership + admin + default ``general`` channel); return new wsid."""
     desc = None if description is None or not str(description).strip() else str(description).strip()
@@ -96,6 +109,22 @@ def respond_workspace_invite(
         raise
     except psycopg2.Error as e:
         _raise_workspace_invite(e)
+        raise
+
+
+def promote_admin(caller_uid: int, wsid: int, target_uid: int) -> None:
+    """Run sp_promote_admin (INSERT Admins; ON CONFLICT DO NOTHING)."""
+    try:
+        with connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT sp_promote_admin(%s::INT, %s::INT, %s::INT)",
+                    (caller_uid, wsid, target_uid),
+                )
+    except WorkspaceProcedureError:
+        raise
+    except psycopg2.Error as e:
+        _raise_admin_promote(e)
         raise
 
 

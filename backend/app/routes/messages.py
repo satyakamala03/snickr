@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from flask import Blueprint, jsonify, request, session
 
+from app.access import MESSAGE_VISIBLE_TO_USER_SQL, verify_workspace_access
 from app.auth import login_required
 from app.db import connection, get_pool
 from app.json_errors import json_error
@@ -23,29 +24,6 @@ def _require_db():
 
 def _uid() -> int:
     return int(session["uid"])
-
-
-def _accepted_workspace_clause():
-    return """
-        JOIN WorkspaceAccess wa ON wa.wsid = w.wsid AND wa.status = 'accepted'
-        JOIN "User" u ON lower(trim(u.email)) = lower(trim(wa.invitee_email))
-        AND u.uid = %s
-    """
-
-
-def _verify_workspace_access(uid: int, wsid: int) -> bool:
-    with connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                f"""
-                SELECT 1 FROM Workspace w
-                {_accepted_workspace_clause()}
-                WHERE w.wsid = %s
-                LIMIT 1
-                """,
-                (uid, wsid),
-            )
-            return cur.fetchone() is not None
 
 
 def _resolve_visible_channel(uid: int, wsid: int, cname: str) -> str | None:
@@ -132,35 +110,23 @@ def list_messages(wsid: int, cname: str):
         return err
     uid = _uid()
 
-    if not _verify_workspace_access(uid, wsid):
+    if not verify_workspace_access(uid, wsid):
         return json_error("Workspace not found", "NOT_FOUND", 404)
 
     canon = _resolve_visible_channel(uid, wsid, cname)
     if canon is None:
         return json_error("Channel not found", "NOT_FOUND", 404)
 
-    sql = """
+    sql = (
+        """
                 SELECT m.mid, m.uid, u.username, m.content, m.sent_time
                 FROM Message m
                 JOIN "User" u ON u.uid = m.uid
                 WHERE m.wsid = %s
                   AND m.cname = %s
-                  AND (
-                    EXISTS (
-                        SELECT 1 FROM Channel ch
-                        WHERE ch.wsid = m.wsid
-                          AND ch.cname = m.cname
-                          AND ch.type = 'public'
-                    )
-                    OR EXISTS (
-                        SELECT 1 FROM ChannelAccess ca
-                        WHERE ca.cname = m.cname
-                          AND ca.wsid = m.wsid
-                          AND ca.invitee_id = %s
-                          AND ca.status = 'accepted'
-                    )
-                  )
                 """
+        + MESSAGE_VISIBLE_TO_USER_SQL
+    )
     params: list = [wsid, canon, uid]
     if before_mid is not None:
         sql += " AND m.mid < %s"
@@ -194,7 +160,7 @@ def create_message(wsid: int, cname: str):
         return err
     uid = _uid()
 
-    if not _verify_workspace_access(uid, wsid):
+    if not verify_workspace_access(uid, wsid):
         return json_error("Workspace not found", "NOT_FOUND", 404)
 
     data = request.get_json(silent=True)
