@@ -21,7 +21,7 @@ Browser
 Flask app (gunicorn)
 
   ├─ routes/   thin REST handlers
-
+| GET    | /api/workspaces/:wsid/channels/:cname/members         | —          | [{uid, username, nickname, is_owner}]              | sp_list_channel_members    |
   ├─ db.py     psycopg2 connection pool
 
   └─ session   Flask server-side session, signed cookie
@@ -183,7 +183,6 @@ Only **workspace admins** may call `POST /api/workspaces/:wsid/invitations`.
 | POST   | `/api/workspaces/:wsid/channels`                    | See **Channel POST bodies** below | `{cname, type}`                          | `sp_create_public_channel` / `sp_create_private_channel` / `sp_create_direct_channel` |
 | POST   | `/api/workspaces/:wsid/channels/:cname/invitations` | `{invitee_uid}`                   | `{ ok: true }`                           | `sp_invite_to_channel`                                                                |
 | GET    | `/api/workspaces/:wsid/channels/:cname/members`     | —                                 | `[{uid, username, nickname, is_owner}]`  | `sp_list_channel_members`                                                             |
-
 
 **Channel detail:** There is **no** aggregate `**GET .../channels/:cname`** (metadata-only) in v1. The SPA loads `**GET .../channels/:cname/messages**` after picking `**cname**` (+ `**type**` from `**GET .../channels**`) from the sidebar. Use `**GET .../channels/:cname/members**` for the member list (`**is_owner**`: channel creator — user has the bootstrap `**ChannelAccess**` row `**inviter_id = invitee_id = uid**`, `**accepted**`; see §6 `**sp_list_channel_members**`).
 
