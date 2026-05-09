@@ -8,7 +8,7 @@ info:
     **Auth:** Login/register set a **session cookie** (`flask-session`). Mutating calls under `/api/*`
     (except register/login) must send **`X-CSRF-Token`** matching the JSON field returned from the last
     auth response. Swagger “Try it out” does not preserve cookies well — prefer **`curl -c/-b`** below.
-  version: 0.9.0
+  version: 1.0.1
 
 servers:
   - url: http://127.0.0.1:5000
@@ -29,6 +29,8 @@ tags:
     description: Inbox (pending workspace + channel invites) and accept/reject responses
   - name: messages
     description: Channel message history and compose (feature_doc §5.2)
+  - name: profile
+    description: Authenticated profile updates (PATCH /api/me)
 
 components:
   schemas:
@@ -107,6 +109,26 @@ components:
         csrf_token:
           type: string
 
+    PatchMeRequest:
+      type: object
+      description: |
+        At least one of `nickname` or `password` is required. Omit a field to leave it unchanged.
+        When `password` is present, `current_password` is required and must match the existing hash.
+      properties:
+        nickname:
+          type: string
+          nullable: true
+          maxLength: 100
+          description: Trimmed; empty string clears nickname (stored as null). JSON null clears nickname.
+        password:
+          type: string
+          format: password
+          description: New password (non-empty). Requires `current_password`.
+        current_password:
+          type: string
+          format: password
+          description: Required whenever `password` is sent.
+
     OkResponse:
       type: object
       required: [ok]
@@ -117,12 +139,16 @@ components:
 
     WorkspaceSummary:
       type: object
-      required: [wsid, wsname, role, joined_at]
+      required: [wsid, wsname, description, role, joined_at]
       properties:
         wsid:
           type: integer
         wsname:
           type: string
+        description:
+          type: string
+          nullable: true
+          description: Workspace.description; null if not set at creation
         role:
           type: string
           enum: [admin, member]
@@ -611,11 +637,62 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApiError"
 
+  /api/me:
+    patch:
+      tags: [profile]
+      summary: Update profile (nickname and/or password)
+      description: |
+        Requires session cookie + `X-CSRF-Token`. At least one of `nickname` or `password` must be supplied.
+        Changing password requires `current_password` matching the stored hash (same verification spirit as login).
+      parameters:
+        - in: header
+          name: X-CSRF-Token
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PatchMeRequest"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "400":
+          description: Validation error (empty body, missing current_password when changing password, etc.)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "401":
+          description: Not logged in, invalid current password, or user deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "403":
+          description: CSRF failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "503":
+          description: DATABASE_URL not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
   /api/workspaces:
     get:
       tags: [workspaces]
       summary: List workspaces for current user
-      description: Requires session + accepted WorkspaceAccess. Ordered by wsname ascending.
+      description: Requires session + accepted WorkspaceAccess. Ordered by wsname ascending. Each item includes description (nullable) for dashboard copy without calling workspace detail.
       responses:
         "200":
           description: OK

@@ -47,7 +47,7 @@ def list_workspaces():
         with conn.cursor() as cur:
             cur.execute(
                 f"""
-                SELECT w.wsid, w.wsname,
+                SELECT w.wsid, w.wsname, w.description,
                     CASE WHEN a.admin_id IS NOT NULL THEN 'admin' ELSE 'member' END AS role,
                     COALESCE(wa.update_time, wa.sent_time) AS joined_at
                 FROM Workspace w
@@ -62,8 +62,9 @@ def list_workspaces():
         {
             "wsid": int(r[0]),
             "wsname": r[1],
-            "role": r[2],
-            "joined_at": _iso(r[3]),
+            "description": r[2],
+            "role": r[3],
+            "joined_at": _iso(r[4]),
         }
         for r in rows
     ]

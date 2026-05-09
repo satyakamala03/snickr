@@ -155,7 +155,7 @@ All endpoints prefixed with `/api`. JSON in, JSON out. Errors are `{ "error": "h
 
 | Method | Path                                | Body / Query             | Returns                                 | Procedure                                                                                                                                                                                                        |
 | ------ | ----------------------------------- | ------------------------ | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| GET    | `/api/workspaces`                   | —                        | `[{wsid, wsname, role, joined_at}]`     | SELECT; sorted by `**wsname`** ascending (`joined_at` per implementation notes below). Optional `**description`** on each row can be added later if the dashboard needs it without calling detail per workspace. |
+| GET    | `/api/workspaces`                   | —                        | `[{wsid, wsname, description?, role, joined_at}]` | SELECT; sorted by `**wsname`** ascending. Each row includes **`description`** from `Workspace.description` (**JSON `null`** if unset). |
 | POST   | `/api/workspaces`                   | `{wsname, description?}` | `{wsid}`                                | `sp_create_workspace`                                                                                                                                                                                            |
 | GET    | `/api/workspaces/:wsid`             | —                        | `{wsid, wsname, description?, role}`    | SELECT (auth gate: must be accepted)                                                                                                                                                                             |
 | GET    | `/api/workspaces/:wsid/members`     | —                        | `[{uid, username, nickname, is_admin}]` | SELECT                                                                                                                                                                                                           |
@@ -166,6 +166,7 @@ All endpoints prefixed with `/api`. JSON in, JSON out. Errors are `{ "error": "h
 **Workspaces — implementation notes (v1 backend):**
 
 - `**joined_at`** on `GET /api/workspaces` is `**COALESCE(WorkspaceAccess.update_time, WorkspaceAccess.sent_time)`** for the caller’s **accepted** membership row.
+- **`description`** on each list row matches **`GET /api/workspaces/:wsid`** (same column); omit on create via **`POST /api/workspaces`** → **`null`** in list responses.
 - `**role`** is `**"admin"`** if the user appears in `**Admins`** for that workspace, else `**"member"**`.
 - `**POST /api/workspaces**` returns `**201**` with `**{ wsid }**` on success. The procedure also creates default public channel **`general`** (creator has self-accepted `ChannelAccess`), so `**GET .../channels**` immediately lists it—do not POST-create **`general`** again (duplicate name → **`400`**).
 - **Existing DBs** created before this behavior: run **`SELECT sp_backfill_workspace_general_channels();`** once (SQL migration / psql) so legacy workspaces get **`general`** + bootstrap access for the workspace’s earliest admin row (`Admins` ordered by `sent_time`). Idempotent: workspaces that already have **`general`** (case-insensitive name) are skipped.
@@ -228,8 +229,11 @@ Only **workspace admins** may call `POST /api/workspaces/:wsid/invitations`.
 
 | Method | Path                | Body                     | Returns                                                            |
 | ------ | ------------------- | ------------------------ | ------------------------------------------------------------------ |
-| PATCH  | `/api/me`           | `{nickname?, password?}` | `{ ok: true }`                                                     |
-| GET    | `/api/users/search` | `?q=`                    | `[{uid, username, nickname}]` (used by invite-by-username pickers) |
+| PATCH  | `/api/me`           | `{nickname?, password?, current_password?}` | `{ ok: true }`                                                     |
+
+**`PATCH /api/me`:** Requires session + **`X-CSRF-Token`** (§7). At least one of **`nickname`** or **`password`** must be present. Omitted fields are unchanged. **`nickname`**: string or JSON **`null`** — trimmed; empty string clears nickname (**`NULL`** in DB); max length **100** (matches **`User.nickname`**). **`password`**: new password (non-empty after trim); **`current_password`** is **required** whenever **`password`** is sent and must match the stored hash (**`401`** `INVALID_CREDENTIALS` if not). Password hashing matches register (**PBKDF2-SHA256** via Werkzeug). Username/email cannot be changed here. If the user row is missing (deleted account), session is cleared and **`401`** `USER_NOT_FOUND` — same spirit as **`GET /api/auth/me`**.
+
+**Member pickers (DM / private channel):** The SPA lists **`GET /api/workspaces/:wsid/members`** (`[{uid, username, nickname, is_admin}]`) for small workspaces; no separate global user-search endpoint in v1.
 
 
 **§5.2 note:** Channel list / invitation table shapes grew from `**origin/main`**; **Channel POST bodies**, **direct-channel semantics**, and **Search** rows/text are aligned with **§13**. **§13** + **§6** are authoritative for behavior; `**backend/openapi.yaml`** is maintained to match §5.2 (prefer OpenAPI + running backend on conflict until reconciled).
