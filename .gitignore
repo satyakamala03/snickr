@@ -30,3 +30,5 @@ npm-debug.log*
 
 # Flask / sessions (dev)
 flask_session/
+
+cookies.txt
