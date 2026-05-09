@@ -270,17 +270,22 @@ export function acceptedChannels(uid: number, wsid: number): Channel[] {
 }
 
 export function wsMembers(wsid: number) {
-  return wsAccess
-    .filter((a) => a.wsid === wsid && a.status === "accepted")
-    .map((a) => {
-      const u = users.find((u) => u.email === a.invitee_email);
-      if (!u) return null;
-      return {
-        uid: u.uid,
-        username: u.username,
-        nickname: u.nickname,
-        is_admin: admins.some((ad) => ad.admin_id === u.uid && ad.wsid === wsid),
-      };
-    })
-    .filter(Boolean) as { uid: number; username: string; nickname: string; is_admin: boolean }[];
+  // Dedupe by uid: a single user can have multiple accepted WorkspaceAccess rows
+  // (e.g. re-invited after a removal, or seed/mock churn) and Mantine Select rejects
+  // duplicate option values, which crashes the whole tree.
+  const seen = new Set<number>();
+  const out: { uid: number; username: string; nickname: string; is_admin: boolean }[] = [];
+  for (const a of wsAccess) {
+    if (a.wsid !== wsid || a.status !== "accepted") continue;
+    const u = users.find((u) => u.email === a.invitee_email);
+    if (!u || seen.has(u.uid)) continue;
+    seen.add(u.uid);
+    out.push({
+      uid: u.uid,
+      username: u.username,
+      nickname: u.nickname,
+      is_admin: admins.some((ad) => ad.admin_id === u.uid && ad.wsid === wsid),
+    });
+  }
+  return out;
 }
