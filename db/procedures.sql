@@ -117,6 +117,111 @@ END;
 $$ LANGUAGE plpgsql;
 
 
+-- Workspace invite by email (pending WorkspaceAccess). Workspace admins only. Duplicate pending rows allowed (re-send).
+CREATE OR REPLACE FUNCTION sp_invite_to_workspace(
+    _caller_uid INT,
+    _wsid INT,
+    _invitee_email TEXT
+) RETURNS VOID AS $$
+DECLARE
+    caller_email TEXT;
+    norm_email TEXT;
+    ts TIMESTAMP := CURRENT_TIMESTAMP;
+BEGIN
+    norm_email := lower(trim(coalesce(_invitee_email, '')));
+    IF norm_email = '' THEN
+        RAISE EXCEPTION 'invitee email is required'
+            USING ERRCODE = 'P0001';
+    END IF;
+
+    SELECT lower(trim(email)) INTO caller_email
+    FROM "User"
+    WHERE uid = _caller_uid;
+
+    IF caller_email IS NULL THEN
+        RAISE EXCEPTION 'caller not found'
+            USING ERRCODE = 'P0001';
+    END IF;
+
+    IF norm_email = caller_email THEN
+        RAISE EXCEPTION 'cannot invite yourself'
+            USING ERRCODE = 'P0001';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM Workspace w
+        JOIN Admins a ON a.wsid = w.wsid AND a.admin_id = _caller_uid
+        WHERE w.wsid = _wsid
+    ) THEN
+        RAISE EXCEPTION 'not a workspace admin'
+            USING ERRCODE = 'P0001';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+        FROM WorkspaceAccess wa
+        WHERE wa.wsid = _wsid
+          AND lower(trim(wa.invitee_email)) = norm_email
+          AND wa.status = 'accepted'
+    ) THEN
+        RAISE EXCEPTION 'user is already a workspace member'
+            USING ERRCODE = 'P0001';
+    END IF;
+
+    INSERT INTO WorkspaceAccess (
+        inviter_uid, invitee_email, wsid, sent_time, status, update_time
+    )
+    VALUES (_caller_uid, norm_email, _wsid, ts, 'pending', NULL);
+END;
+$$ LANGUAGE plpgsql;
+
+
+CREATE OR REPLACE FUNCTION sp_respond_workspace_invite(
+    _caller_uid INT,
+    _wsid INT,
+    _sent_time TIMESTAMP,
+    _action TEXT
+) RETURNS VOID AS $$
+DECLARE
+    caller_email TEXT;
+    act TEXT;
+    n INT;
+BEGIN
+    act := lower(trim(coalesce(_action, '')));
+    IF act NOT IN ('accept', 'reject') THEN
+        RAISE EXCEPTION 'invalid action'
+            USING ERRCODE = 'P0001';
+    END IF;
+
+    SELECT lower(trim(email)) INTO caller_email
+    FROM "User"
+    WHERE uid = _caller_uid;
+
+    IF caller_email IS NULL THEN
+        RAISE EXCEPTION 'caller not found'
+            USING ERRCODE = 'P0001';
+    END IF;
+
+    UPDATE WorkspaceAccess wa
+    SET
+        status = CASE WHEN act = 'accept' THEN 'accepted' ELSE 'rejected' END,
+        update_time = CURRENT_TIMESTAMP
+    WHERE wa.wsid = _wsid
+      AND wa.sent_time = _sent_time
+      AND wa.status = 'pending'
+      AND lower(trim(wa.invitee_email)) = caller_email;
+
+    GET DIAGNOSTICS n = ROW_COUNT;
+
+    IF n = 0 THEN
+        RAISE EXCEPTION 'workspace invitation not found or already handled'
+            USING ERRCODE = 'P0001';
+    END IF;
+END;
+$$ LANGUAGE plpgsql;
+
+
 CREATE OR REPLACE FUNCTION sp_create_public_channel(
     _caller_uid INT,
     _wsid INT,

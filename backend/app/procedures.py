@@ -10,7 +10,7 @@ from app.db import connection
 
 
 class WorkspaceProcedureError(Exception):
-    """Raised when sp_create_workspace rejects input or cannot complete."""
+    """Raised when workspace-related SPs reject input or cannot complete."""
 
     def __init__(self, message: str):
         self.message = message
@@ -23,6 +23,22 @@ class ChannelProcedureError(Exception):
     def __init__(self, message: str):
         self.message = message
         super().__init__(message)
+
+
+def _raise_workspace_invite(exc: psycopg2.Error) -> None:
+    msg = exc.diag.message_primary if exc.diag else str(exc)
+    code = getattr(exc, "pgcode", None)
+    ml = (msg or "").lower()
+    if code == "P0001" or (
+        "invitee email is required" in ml
+        or "caller not found" in ml
+        or "not a workspace admin" in ml
+        or "cannot invite yourself" in ml
+        or "user is already a workspace member" in ml
+        or "invalid action" in ml
+        or "workspace invitation not found or already handled" in ml
+    ):
+        raise WorkspaceProcedureError(msg or "invalid workspace invite request") from exc
 
 
 def create_workspace(caller_uid: int, wsname: str, description: str | None) -> int:
@@ -48,6 +64,38 @@ def create_workspace(caller_uid: int, wsname: str, description: str | None) -> i
             msg or ""
         ).lower():
             raise WorkspaceProcedureError(msg or "invalid workspace request") from e
+        raise
+
+
+def invite_to_workspace(caller_uid: int, wsid: int, invitee_email: str) -> None:
+    try:
+        with connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT sp_invite_to_workspace(%s::INT, %s::INT, %s::TEXT)",
+                    (caller_uid, wsid, invitee_email),
+                )
+    except WorkspaceProcedureError:
+        raise
+    except psycopg2.Error as e:
+        _raise_workspace_invite(e)
+        raise
+
+
+def respond_workspace_invite(
+    caller_uid: int, wsid: int, sent_time: datetime, action: str
+) -> None:
+    try:
+        with connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT sp_respond_workspace_invite(%s::INT, %s::INT, %s::TIMESTAMP, %s::TEXT)",
+                    (caller_uid, wsid, sent_time, action),
+                )
+    except WorkspaceProcedureError:
+        raise
+    except psycopg2.Error as e:
+        _raise_workspace_invite(e)
         raise
 
 

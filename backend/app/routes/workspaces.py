@@ -9,7 +9,11 @@ from flask import Blueprint, jsonify, request, session
 from app.auth import login_required
 from app.db import connection, get_pool
 from app.json_errors import json_error
-from app.procedures import WorkspaceProcedureError, create_workspace as sp_create_workspace
+from app.procedures import (
+    WorkspaceProcedureError,
+    create_workspace as sp_create_workspace,
+    invite_to_workspace as sp_invite_to_workspace,
+)
 
 bp = Blueprint("workspaces", __name__, url_prefix="/api/workspaces")
 
@@ -101,6 +105,29 @@ def create_workspace_route():
         return json_error(e.message, "WORKSPACE_CREATE_FAILED", 400)
 
     return jsonify({"wsid": wsid}), 201
+
+
+@bp.post("/<int:wsid>/invitations")
+@login_required
+def invite_to_workspace_route(wsid: int):
+    err = _require_db()
+    if err:
+        return err
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return json_error("Expected JSON object body", "BAD_REQUEST", 400)
+
+    email_raw = data.get("invitee_email")
+    if not isinstance(email_raw, str) or not email_raw.strip():
+        return json_error("invitee_email is required", "VALIDATION_ERROR", 400)
+
+    try:
+        sp_invite_to_workspace(_uid(), wsid, email_raw.strip())
+    except WorkspaceProcedureError as e:
+        return json_error(e.message, "WORKSPACE_INVITE_FAILED", 400)
+
+    return jsonify({"ok": True}), 200
 
 
 @bp.get("/<int:wsid>")

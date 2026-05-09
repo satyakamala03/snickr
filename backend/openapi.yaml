@@ -8,7 +8,7 @@ info:
     **Auth:** Login/register set a **session cookie** (`flask-session`). Mutating calls under `/api/*`
     (except register/login) must send **`X-CSRF-Token`** matching the JSON field returned from the last
     auth response. Swagger “Try it out” does not preserve cookies well — prefer **`curl -c/-b`** below.
-  version: 0.6.0
+  version: 0.7.0
 
 servers:
   - url: http://127.0.0.1:5000
@@ -26,7 +26,7 @@ tags:
   - name: search
     description: Message search (feature_doc §5.2 / §13)
   - name: invitations
-    description: Inbox (pending channel invites; workspace slice reserved)
+    description: Inbox (pending workspace + channel invites) and accept/reject responses
   - name: messages
     description: Channel message history and compose (feature_doc §5.2)
 
@@ -258,13 +258,22 @@ components:
         invitee_uid:
           type: integer
 
+    WorkspaceInviteRequest:
+      type: object
+      required: [invitee_email]
+      properties:
+        invitee_email:
+          type: string
+          format: email
+          description: Normalized in DB (trim + lower-case). Duplicate pending rows allowed (re-send).
+
     InvitationsResponse:
       type: object
       required: [workspace, channel]
       properties:
         workspace:
           type: array
-          description: Workspace invites (empty until workspace invite API is implemented)
+          description: Pending workspace invites for the logged-in user's email (`WorkspaceAccess`).
           items:
             $ref: "#/components/schemas/WorkspaceInvitationItem"
         channel:
@@ -274,7 +283,8 @@ components:
 
     WorkspaceInvitationItem:
       type: object
-      description: Pending or historical workspace invite row (reserved for future endpoint)
+      required: [wsid, wsname, inviter_username, sent_time, status]
+      description: Pending workspace invite (`WorkspaceAccess` pending).
       properties:
         wsid:
           type: integer
@@ -327,6 +337,20 @@ components:
           type: string
           format: date-time
           description: Must match the pending ChannelAccess row returned from GET /api/invitations.
+        action:
+          type: string
+          enum: [accept, reject]
+
+    WorkspaceInviteRespondRequest:
+      type: object
+      required: [wsid, sent_time, action]
+      properties:
+        wsid:
+          type: integer
+        sent_time:
+          type: string
+          format: date-time
+          description: Must match the pending WorkspaceAccess row from GET /api/invitations.
         action:
           type: string
           enum: [accept, reject]
@@ -730,6 +754,62 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApiError"
 
+  /api/workspaces/{wsid}/invitations:
+    post:
+      tags: [workspaces]
+      summary: Invite user to workspace by email
+      description: >-
+        Calls `sp_invite_to_workspace`. **Workspace admins only.** Inserts pending `WorkspaceAccess`;
+        duplicate pending rows allowed (re-send). Requires session + CSRF.
+      parameters:
+        - in: path
+          name: wsid
+          required: true
+          schema:
+            type: integer
+        - in: header
+          name: X-CSRF-Token
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkspaceInviteRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "400":
+          description: Validation or procedure rejection (not admin, already member, etc.)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "401":
+          description: Not logged in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "403":
+          description: CSRF failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "503":
+          description: Database not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
   /api/workspaces/{wsid}/channels:
     get:
       tags: [channels]
@@ -1089,8 +1169,8 @@ paths:
       tags: [invitations]
       summary: List invitations (inbox)
       description: >-
-        Pending channel invites for the logged-in user (`ChannelAccess` pending, non-direct).
-        Workspace array is empty until workspace invitations are implemented.
+        Pending workspace invites (matching caller email on `WorkspaceAccess`) and pending channel invites
+        (`ChannelAccess` pending, non-direct).
       parameters:
         - in: query
           name: include
@@ -1143,6 +1223,56 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/ChannelInviteRespondRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "400":
+          description: Validation or procedure rejection
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "401":
+          description: Not logged in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "403":
+          description: CSRF failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "503":
+          description: Database not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /api/invitations/workspace:
+    post:
+      tags: [invitations]
+      summary: Accept or reject a workspace invitation
+      description: >-
+        Calls `sp_respond_workspace_invite`. `sent_time` must match the pending row exactly. Requires session + CSRF.
+      parameters:
+        - in: header
+          name: X-CSRF-Token
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkspaceInviteRespondRequest"
       responses:
         "200":
           description: OK

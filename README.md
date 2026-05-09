@@ -241,6 +241,65 @@ curl -sS -b "$COOKIE" -c "$COOKIE" -X POST "$BASE/api/workspaces/$WSID/channels/
 curl -sS -b "$COOKIE" "$BASE/api/workspaces/$WSID/channels/general/messages?limit=20&before_mid=$BEFORE" | jq .
 ```
 
+### Workspace invitations QA (manual `curl`)
+
+Uses **`POST /api/workspaces/:wsid/invitations`** (`sp_invite_to_workspace`, **workspace admins only**), **`GET /api/invitations`** (`workspace` array), and **`POST /api/invitations/workspace`** (`sp_respond_workspace_invite`). **Duplicate pending** workspace invites and **re-send** (new `sent_time`) are allowed—pick the **`sent_time`** for the row you mean to answer.
+
+**Automated E2E** (fresh users per run; exercises two pending rows then accept newest):
+
+```bash
+# From repo root; Flask must be running with DB + procedures loaded
+bash backend/scripts/flow_workspace_invites_e2e.sh
+# Optional: BASE=http://127.0.0.1:5001 bash backend/scripts/flow_workspace_invites_e2e.sh
+```
+
+After login, obtain **`X-CSRF-Token`** from **`GET /api/auth/me`** as in the channel section below.
+
+**Minimal flow** (creator **`qa_admin`** is admin of a new workspace; **`qa_member`** is invited by email before joining):
+
+```bash
+export BASE=http://127.0.0.1:5000
+
+curl -sS -c /tmp/ws_admin.cookies -X POST "$BASE/api/auth/register" \
+  -H "Content-Type: application/json" \
+  -d '{"email":"qa_ws_admin@example.com","username":"qa_ws_admin","password":"pass123"}' | jq .
+
+curl -sS -c /tmp/ws_member.cookies -X POST "$BASE/api/auth/register" \
+  -H "Content-Type: application/json" \
+  -d '{"email":"qa_ws_member@example.com","username":"qa_ws_member","password":"pass123"}' | jq .
+
+curl -sS -b /tmp/ws_admin.cookies -c /tmp/ws_admin.cookies -X POST "$BASE/api/auth/login" \
+  -H "Content-Type: application/json" \
+  -d '{"username_or_email":"qa_ws_admin","password":"pass123"}' | jq .
+
+curl -sS -b /tmp/ws_member.cookies -c /tmp/ws_member.cookies -X POST "$BASE/api/auth/login" \
+  -H "Content-Type: application/json" \
+  -d '{"username_or_email":"qa_ws_member","password":"pass123"}' | jq .
+
+CSRF_ADM=$(curl -sS -b /tmp/ws_admin.cookies "$BASE/api/auth/me" | jq -r .csrf_token)
+CSRF_MEM=$(curl -sS -b /tmp/ws_member.cookies "$BASE/api/auth/me" | jq -r .csrf_token)
+
+WS_JSON=$(curl -sS -b /tmp/ws_admin.cookies -X POST "$BASE/api/workspaces" \
+  -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF_ADM" \
+  -d '{"wsname":"Invite QA"}')
+export WSID=$(echo "$WS_JSON" | jq -r .wsid)
+
+curl -sS -b /tmp/ws_admin.cookies -X POST "$BASE/api/workspaces/$WSID/invitations" \
+  -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF_ADM" \
+  -d '{"invitee_email":"qa_ws_member@example.com"}' | jq .
+
+curl -sS -b /tmp/ws_member.cookies "$BASE/api/invitations?include=pending" | jq .
+
+ST=$(curl -sS -b /tmp/ws_member.cookies "$BASE/api/invitations?include=pending" \
+  | jq -r --argjson w "$WSID" '.workspace[] | select(.wsid==$w) | .sent_time' | head -n1)
+
+curl -sS -b /tmp/ws_member.cookies -X POST "$BASE/api/invitations/workspace" \
+  -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF_MEM" \
+  -d "{\"wsid\":$WSID,\"sent_time\":\"$ST\",\"action\":\"accept\"}" | jq .
+
+curl -sS -b /tmp/ws_member.cookies "$BASE/api/workspaces" | jq .
+```
+
 ### Channel invitations QA (manual `curl`)
 
 Behavior matches **`feature_doc.md`** §5.2 / §6 and **`backend/openapi.yaml`**: pending **`ChannelAccess`** for **public** and **private** channels only; **direct** channels reject invites.
@@ -257,7 +316,7 @@ Behavior matches **`feature_doc.md`** §5.2 / §6 and **`backend/openapi.yaml`**
 
 1. Load procedures: `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/procedures.sql`
 2. Flask running with a valid **`DATABASE_URL`**
-3. Two users that are **accepted** members of the same workspace (**`WorkspaceAccess.status = 'accepted'`**). Workspace invite API may still be pending; use SQL in dev if needed.
+3. Two users that are **accepted** members of the same workspace (**`WorkspaceAccess.status = 'accepted'`**), or use the **Workspace invitations QA** steps above to join via invite.
 
 **Example: two testers** (replace passwords; use **fresh** usernames/emails if registers collide)
 
