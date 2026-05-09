@@ -180,27 +180,14 @@ function ChannelView({ wsid, cname, type, members, isAdmin: _isAdmin, reloadWork
     (m) => m.uid !== user?.uid && !channelMemberIds.has(m.uid)
   );
 
-  // Initial load + periodic refresh so a second browser/session sees new messages without reloading.
   useEffect(() => {
-    let cancelled = false;
-    const load = (initial: boolean) => {
-      if (initial) setLoading(true);
-      api
-        .getMessages(wsid, cname)
-        .then((msgs) => {
-          if (!cancelled) setMessages([...msgs].reverse());
-        })
-        .catch(console.error)
-        .finally(() => {
-          if (!cancelled && initial) setLoading(false);
-        });
-    };
-    load(true);
-    const id = window.setInterval(() => load(false), 5000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(id);
-    };
+    setLoading(true);
+    // Backend returns newest-first; reverse to oldest-first for display.
+    api
+      .getMessages(wsid, cname)
+      .then((msgs) => setMessages([...msgs].reverse()))
+      .catch(console.error)
+      .finally(() => setLoading(false));
   }, [wsid, cname]);
 
   // Scroll to bottom when messages arrive.

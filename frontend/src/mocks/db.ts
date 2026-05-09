@@ -256,28 +256,16 @@ export function wsRole(uid: number, wsid: number): "admin" | "member" | null {
   return isAdmin ? "admin" : "member";
 }
 
-/** Channels visible in the sidebar — mirrors backend list_channels (public ∪ accepted ChannelAccess). */
 export function acceptedChannels(uid: number, wsid: number): Channel[] {
-  if (!wsRole(uid, wsid)) return [];
   const accepted = chAccess
     .filter((a) => a.invitee_id === uid && a.wsid === wsid && a.status === "accepted")
     .map((a) => a.cname);
-  // Public channels are listed so members can open them and use Join when they lack ChannelAccess;
-  // private/direct need an accepted ChannelAccess row.
+  // Public channels in the workspace are discoverable even before you join them,
+  // so the user can browse and click "Join" — private/direct still require an accepted row.
   return channels.filter(
-    (c) => c.wsid === wsid && (c.type === "public" || accepted.includes(c.cname))
-  );
-}
-
-/** Whether uid may post in channel (matches sp_post_message: workspace member + accepted ChannelAccess). */
-export function canPostInChannel(uid: number, wsid: number, cname: string): boolean {
-  if (!wsRole(uid, wsid)) return false;
-  return chAccess.some(
-    (a) =>
-      a.invitee_id === uid &&
-      a.wsid === wsid &&
-      a.cname === cname &&
-      a.status === "accepted"
+    (c) =>
+      c.wsid === wsid &&
+      (accepted.includes(c.cname) || c.type === "public"),
   );
 }
 

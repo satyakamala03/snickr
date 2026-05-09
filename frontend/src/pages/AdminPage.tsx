@@ -10,16 +10,13 @@ import {
   Stack,
   Table,
   Badge,
-  Alert,
-  Code,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { IconUserPlus, IconShield, IconCrown, IconAlertTriangle } from "@tabler/icons-react";
+import { IconUserPlus, IconShield, IconCrown } from "@tabler/icons-react";
 import { useParams, Navigate } from "react-router-dom";
 import { useWorkspaceCtx } from "../layouts/WorkspaceLayout";
 import { ColorAvatar } from "../components/Avatar";
 import * as api from "../api";
-import { isDevMockApi } from "../devMock";
 
 export function AdminPage() {
   const { wsid: wsidStr } = useParams();
@@ -101,18 +98,6 @@ export function AdminPage() {
         Manage members and invitations for this workspace.
       </Text>
 
-      {isDevMockApi() && (
-        <Alert
-          icon={<IconAlertTriangle size={18} />}
-          color="yellow"
-          title="Mock API is on"
-          mb="lg"
-        >
-          Invites from this browser only update MSW&apos;s fake DB. For PostgreSQL (what teammates see with{" "}
-          <Code>VITE_USE_MOCK=false</Code>), run the same locally when testing against Flask.
-        </Alert>
-      )}
-
       <Paper withBorder p="lg" radius="md" mb="lg">
         <Group gap="xs" mb="xs">
           <IconUserPlus size={18} />
@@ -121,9 +106,7 @@ export function AdminPage() {
           </Title>
         </Group>
         <Text size="sm" c="dimmed" mb="md">
-          Only workspace admins can send workspace invitations. Invites show up in the recipient&apos;s{" "}
-          <strong>Invitations</strong> inbox in this app — no separate email is sent. They must register or log in with
-          that exact email.
+          Only workspace admins can send workspace invitations.
         </Text>
         <form onSubmit={handleInvite}>
           <Group gap="sm">

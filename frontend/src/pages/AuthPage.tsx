@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import {
   Paper,
   Group,
@@ -15,7 +15,6 @@ import {
 import { IconMessageCircle2, IconAlertCircle } from "@tabler/icons-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../auth";
-import { ApiError } from "../api";
 
 export function AuthPage() {
   const [tab, setTab] = useState<"login" | "register">("login");
@@ -37,10 +36,9 @@ export function AuthPage() {
   const nav = useNavigate();
   const [params] = useSearchParams();
 
-  useEffect(() => {
-    if (!user) return;
+  if (user) {
     nav(params.get("next") || "/dashboard", { replace: true });
-  }, [user, nav, params]);
+  }
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -52,13 +50,9 @@ export function AuthPage() {
       } else {
         await register(regEmail, regUsername, regPassword, regNickname || undefined);
       }
-      // Redirect when `user` updates (see useEffect below).
+      nav(params.get("next") || "/dashboard", { replace: true });
     } catch (err: unknown) {
-      if (err instanceof ApiError && err.code) {
-        setError(`${err.message} (${err.code})`);
-      } else {
-        setError(err instanceof Error ? err.message : "Something went wrong.");
-      }
+      setError(err instanceof Error ? err.message : "Something went wrong.");
     } finally {
       setSubmitting(false);
     }
