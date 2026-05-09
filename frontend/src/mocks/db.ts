@@ -102,6 +102,7 @@ export const channels: Channel[] = [
   { cname: "design-review", wsid: 1, type: "public" },
   { cname: "engineering", wsid: 1, type: "public" },
   { cname: "general", wsid: 1, type: "public" },
+  { cname: "random", wsid: 1, type: "public" },
   { cname: "leadership", wsid: 1, type: "private" },
   { cname: "product-strategy", wsid: 1, type: "private" },
   { cname: "alex-you", wsid: 1, type: "direct" },
@@ -127,6 +128,10 @@ export const chAccess: ChannelAccess[] = [
   { inviter_id: 1, invitee_id: 5, cname: "general", wsid: 1, sent_time: "2026-04-01 09:00", status: "accepted" },
   { inviter_id: 1, invitee_id: 6, cname: "general", wsid: 1, sent_time: "2026-04-01 09:00", status: "accepted" },
   { inviter_id: 1, invitee_id: 3, cname: "general", wsid: 1, sent_time: "2026-04-01 09:00", status: "accepted" },
+  // random — public channel that "you" (uid=1) has NOT joined; used to demo the join-overlay UI.
+  { inviter_id: 2, invitee_id: 2, cname: "random", wsid: 1, sent_time: "2026-04-02 09:00", status: "accepted" },
+  { inviter_id: 2, invitee_id: 5, cname: "random", wsid: 1, sent_time: "2026-04-02 09:00", status: "accepted" },
+  { inviter_id: 2, invitee_id: 6, cname: "random", wsid: 1, sent_time: "2026-04-02 09:00", status: "accepted" },
   // leadership
   { inviter_id: 1, invitee_id: 1, cname: "leadership", wsid: 1, sent_time: "2026-04-01 09:00", status: "accepted" },
   { inviter_id: 1, invitee_id: 2, cname: "leadership", wsid: 1, sent_time: "2026-04-29 09:00", status: "accepted" },
@@ -254,17 +259,14 @@ export function wsRole(uid: number, wsid: number): "admin" | "member" | null {
 /** Channels visible in the sidebar — mirrors backend list_channels (public ∪ accepted ChannelAccess). */
 export function acceptedChannels(uid: number, wsid: number): Channel[] {
   if (!wsRole(uid, wsid)) return [];
-  return channels.filter((c) => {
-    if (c.wsid !== wsid) return false;
-    if (c.type === "public") return true;
-    return chAccess.some(
-      (a) =>
-        a.invitee_id === uid &&
-        a.wsid === wsid &&
-        a.cname === c.cname &&
-        a.status === "accepted"
-    );
-  });
+  const accepted = chAccess
+    .filter((a) => a.invitee_id === uid && a.wsid === wsid && a.status === "accepted")
+    .map((a) => a.cname);
+  // Public channels are listed so members can open them and use Join when they lack ChannelAccess;
+  // private/direct need an accepted ChannelAccess row.
+  return channels.filter(
+    (c) => c.wsid === wsid && (c.type === "public" || accepted.includes(c.cname))
+  );
 }
 
 /** Whether uid may post in channel (matches sp_post_message: workspace member + accepted ChannelAccess). */
