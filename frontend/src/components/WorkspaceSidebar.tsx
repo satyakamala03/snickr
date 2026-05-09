@@ -319,7 +319,7 @@ export function WorkspaceSidebar() {
               required
             />
             <Group justify="flex-end" gap="sm" mt="xs">
-              <Button variant="default" onClick={closeChModal}>Cancel</Button>
+              <Button type="button" variant="default" onClick={closeChModal}>Cancel</Button>
               <Button type="submit" disabled={!cname.trim()} loading={creating}>Create</Button>
             </Group>
           </Stack>
@@ -351,7 +351,7 @@ export function WorkspaceSidebar() {
               required
             />
             <Group justify="flex-end" gap="sm" mt="xs">
-              <Button variant="default" onClick={closeDmModal}>Cancel</Button>
+              <Button type="button" variant="default" onClick={closeDmModal}>Cancel</Button>
               <Button type="submit" disabled={!selectedUid} loading={startingDm}>Start DM</Button>
             </Group>
           </Stack>

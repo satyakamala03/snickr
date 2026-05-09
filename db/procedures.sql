@@ -656,8 +656,9 @@ $$ LANGUAGE plpgsql;
 
 -- Lists channel participants for UI. Caller must be an accepted workspace member and must be allowed to see
 -- the channel (public: any workspace member; private/direct: accepted ChannelAccess).
--- Public channels: all accepted workspace members are listed (effective membership).
--- Private/direct: accepted invitees only (DISTINCT ON uid).
+-- All channel types: only users with an accepted ChannelAccess row are listed (DISTINCT ON uid).
+-- For public channels, workspace members can SEE the channel without joining, but only those who have
+-- explicitly joined (have an accepted ChannelAccess row) appear in the member list.
 -- is_owner: true when the user has the creator bootstrap row (inviter_id = invitee_id = uid, accepted).
 CREATE OR REPLACE FUNCTION sp_list_channel_members(
     _caller_uid INT,
@@ -707,28 +708,6 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'not allowed to view channel members'
             USING ERRCODE = 'P0001';
-    END IF;
-
-    IF ch_type = 'public' THEN
-        RETURN QUERY
-        SELECT
-            u.uid::INT,
-            u.username::TEXT,
-            u.nickname::TEXT,
-            EXISTS (
-                SELECT 1 FROM ChannelAccess cao
-                WHERE cao.cname = canon
-                  AND cao.wsid = _wsid
-                  AND cao.inviter_id = cao.invitee_id
-                  AND cao.invitee_id = u.uid
-                  AND cao.status = 'accepted'
-            )::BOOLEAN
-        FROM WorkspaceAccess wa
-        JOIN "User" u ON lower(trim(u.email)) = lower(trim(wa.invitee_email))
-        WHERE wa.wsid = _wsid
-          AND wa.status = 'accepted'
-        ORDER BY u.username ASC;
-        RETURN;
     END IF;
 
     RETURN QUERY
