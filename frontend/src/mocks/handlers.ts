@@ -375,8 +375,16 @@ export const handlers = [
     if (error) return error;
     const patch = await request.json() as any;
     const u = db.findUser(uid!)!;
+    if (patch.password) {
+      if (!patch.current_password) {
+        return json({ error: "current_password is required when changing password" }, 400);
+      }
+      if (patch.current_password !== u.password) {
+        return json({ error: "Current password is incorrect" }, 401);
+      }
+      u.password = patch.password;
+    }
     if (patch.nickname) u.nickname = patch.nickname;
-    if (patch.password) u.password = patch.password;
     return json({ ok: true });
   }),
 
