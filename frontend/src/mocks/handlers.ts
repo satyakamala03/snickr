@@ -131,6 +131,63 @@ export const handlers = [
     return json({ ok: true });
   }),
 
+  // Admin removes a workspace member — soft delete (feature_doc §13 #10):
+  //   WorkspaceAccess row flipped to status='removed' (preserves audit fields),
+  //   every ChannelAccess row for the target in this workspace flipped to 'removed',
+  //   Admins row deleted if target was an admin. User account / messages untouched.
+  http.delete("/api/workspaces/:wsid/members/:uid", ({ params }) => {
+    const { uid: callerUid, error } = requireAuth();
+    if (error) return error;
+    const wsid = Number(params.wsid);
+    const targetUid = Number(params.uid);
+
+    if (db.wsRole(callerUid!, wsid) !== "admin") {
+      return json({ error: "Admins only" }, 403);
+    }
+    if (targetUid === callerUid) {
+      return json({ error: "Cannot remove yourself" }, 400);
+    }
+    if (db.admins.some((a) => a.admin_id === targetUid && a.wsid === wsid)) {
+      return json({ error: "Cannot remove a workspace admin" }, 403);
+    }
+
+    const target = db.findUser(targetUid);
+    const targetEmail = target?.email;
+    const wsRow = targetEmail
+      ? db.wsAccess.find(
+          (a) =>
+            a.wsid === wsid &&
+            a.invitee_email === targetEmail &&
+            a.status === "accepted",
+        )
+      : undefined;
+    // Same 404 body whether the workspace, user, or membership doesn't exist —
+    // avoids leaking membership.
+    if (!wsRow) return json({ error: "Member not found" }, 404);
+
+    const now = new Date().toISOString();
+    wsRow.status = "removed";
+    wsRow.update_time = now;
+
+    for (const ca of db.chAccess) {
+      if (
+        ca.wsid === wsid &&
+        ca.invitee_id === targetUid &&
+        ca.status !== "removed"
+      ) {
+        ca.status = "removed";
+        ca.update_time = now;
+      }
+    }
+
+    const adminIdx = db.admins.findIndex(
+      (a) => a.admin_id === targetUid && a.wsid === wsid,
+    );
+    if (adminIdx >= 0) db.admins.splice(adminIdx, 1);
+
+    return json({ ok: true });
+  }),
+
   // ── Channels ─────────────────────────────────────────────────────────────────
 
   http.get("/api/workspaces/:wsid/channels", ({ params }) => {

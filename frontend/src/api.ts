@@ -226,6 +226,14 @@ export function promoteAdmin(wsid: number, target_uid: number) {
   });
 }
 
+/** Admin removes a workspace member (soft delete; see feature_doc §13 #10). */
+export function removeWorkspaceMember(wsid: number, target_uid: number) {
+  return apiFetch<{ ok: true }>(
+    `/api/workspaces/${wsid}/members/${target_uid}`,
+    { method: "DELETE" },
+  );
+}
+
 // ── Channels ──────────────────────────────────────────────────────────────────
 
 /** Channels visible to the current user in a workspace. */
