@@ -72,6 +72,7 @@ Locked-in changes in `init_db.sql` (do not change without updating this doc):
 - `Message.sent_time` is `NOT NULL` with `DEFAULT CURRENT_TIMESTAMP`
 - `Message.content` is `NOT NULL` with `CHECK (length(trim(content)) > 0)` (non-empty after trim)
 - `User.password_hash` stores **only** the password hash (v1: **PBKDF2-SHA256** via Werkzeug); never store plaintext passwords
+- `WorkspaceAccess.status` and `ChannelAccess.status` `CHECK` constraint relaxed to include `'removed'` (for soft-deleted memberships; see §13 #10). Status set: `('pending','accepted','rejected','removed')`. Existing reads continue to filter `status = 'accepted'` — adding `'removed'` is transparent to all current SPs.
 
 UI / API convention:
 
@@ -98,6 +99,7 @@ Required by spec:
 11. As a channel member I can browse the message history.
 12. As a user I can search messages I have access to by keyword, scoped to **one workspace** or **all my workspaces** (see §13).
 13. As an admin I can promote another workspace member to admin.
+14. As a workspace admin I can **remove** another workspace member; their account, post history, and prior invitation rows are preserved (soft delete — see §13 #10).
 
 Out of scope: realtime push (no websockets), file upload, threading, emoji reactions, mobile app, mobile-responsive polish beyond what Mantine gives for free.
 
@@ -160,6 +162,7 @@ All endpoints prefixed with `/api`. JSON in, JSON out. Errors are `{ "error": "h
 | GET    | `/api/workspaces/:wsid/members`     | —                        | `[{uid, username, nickname, is_admin}]` | SELECT                                                                                                                                                                                                           |
 | POST   | `/api/workspaces/:wsid/invitations` | `{invitee_email}`        | `{ ok: true }`                          | `sp_invite_to_workspace` (admin only)                                                                                                                                                                            |
 | POST   | `/api/workspaces/:wsid/admins`      | `{target_uid}`           | `{ ok: true }`                          | `sp_promote_admin`                                                                                                                                                                                               |
+| DELETE | `/api/workspaces/:wsid/members/:uid` | —                       | `{ ok: true }`                          | `sp_remove_workspace_member` (admin only; soft delete — see §13 #10)                                                                                                                                            |
 
 
 **Workspaces — implementation notes (v1 backend):**
@@ -172,6 +175,14 @@ All endpoints prefixed with `/api`. JSON in, JSON out. Errors are `{ "error": "h
 - `**GET /api/workspaces/:wsid**` and `**GET .../members**`: if the caller has **no accepted membership**, respond `**404`** `NOT_FOUND` (same message whether the workspace id exists or not — avoids leaking membership).
 
 Only **workspace admins** may call `POST /api/workspaces/:wsid/invitations`.
+
+**`DELETE /api/workspaces/:wsid/members/:uid` (admin remove member, soft delete):**
+
+- Requires session + `X-CSRF-Token` (§7). Caller must be workspace **admin** (`Admins`).
+- `:uid` must be a currently **accepted** workspace member; otherwise `404 NOT_FOUND` (same response whether the user never existed in the workspace or was already removed — no leak).
+- Caller **cannot remove themselves**: `400 VALIDATION_ERROR`. Workspaces are not left admin-less by accident; if the last admin needs to leave, that flow is deferred to v2.
+- On success: returns `200 { ok: true }`. The target user is **immediately** absent from every workspace-scoped read endpoint (members, channels, channel-members, messages, search) because all reads already filter `status = 'accepted'` — no frontend cache invalidation logic is required beyond the standard `reload()` after the call. See §13 #10 for the exact cascade.
+- Re-inviting a removed user is allowed without any special path: an admin issues a new `POST /api/workspaces/:wsid/invitations` with their email. The new pending row is independent of the historical `'removed'` row. The old row is **not** revived — they accept the new one normally.
 
 **Channels**
 
@@ -261,6 +272,7 @@ Each procedure does its own authorization check and raises `EXCEPTION` on violat
 | `sp_respond_channel_invite`   | `(_caller_uid, wsid, cname, sent_time, action)`  | UPDATE `ChannelAccess` row                                                                                                                       | caller is the invitee                                                                                                                                     |
 | `sp_post_message`             | `(_caller_uid, wsid, cname, content)`            | INSERT `Message`                                                                                                                                 | caller has **accepted** `ChannelAccess` for that channel (includes direct; see §13—no pending DM party)                                                   |
 | `sp_promote_admin`            | `(_caller_uid, wsid, target_uid)`                | INSERT `Admins` (`ON CONFLICT DO NOTHING`)                                                                                                       | caller is admin; target is accepted workspace member                                                                                                      |
+| `sp_remove_workspace_member`  | `(_caller_uid, wsid, target_uid)`                | UPDATE `WorkspaceAccess` row for target → `status='removed'`, `update_time=now`; UPDATE **all** `ChannelAccess` for target in this `wsid` → `status='removed'`, `update_time=now`; DELETE matching `Admins` row (if any). All data — historical messages, invitation rows, channel access rows — is preserved with `status='removed'` for audit and possible re-invite (§13 #10). | caller is workspace admin; target is currently **accepted** workspace member; **`target_uid != _caller_uid`** |
 
 
 Files: `db/procedures.sql` (idempotent, runs after `init_db.sql`) and a thin Python wrapper `**backend/app/procedures.py`** with one function per SP.
@@ -455,5 +467,15 @@ These are **final for v1**; implement procedures and routes to match. If anythin
 7. **Workspace invitations:** Only **workspace admins** may invite by email (`sp_invite_to_workspace`).
 8. **Invitation expiry / retract:** **No automatic expiry** in v1. **Admin retraction** of a pending workspace invite is **deferred to v2** (no API in v1); an admin may issue a **new** invite row (new `sent_time`) if they need to “re-send.”
 9. **Markdown:** **In scope.** `Message.content` may contain Markdown. **Server:** store and return UTF-8 text only (same `content` column and constraints). **Client:** render with a safe Markdown pipeline and sanitization (see §8 XSS).
+10. **Workspace member removal (soft delete):** Workspace admins can remove another workspace member via `DELETE /api/workspaces/:wsid/members/:uid` (`sp_remove_workspace_member`). Semantics are **soft delete** so the removed user's contributions stay attributable and they can be re-invited cleanly:
+    - **`WorkspaceAccess`**: the target's currently `accepted` row is flipped to `status='removed'` (not deleted). `update_time` is bumped. Old `inviter_uid` / `sent_time` are preserved for audit.
+    - **`ChannelAccess`**: every row in the same workspace owned by the target (any channel type, any prior status) is flipped to `status='removed'`. This is what makes the user disappear from public/private/direct member lists and from `sp_post_message`'s accepted-access check — **without** any new gating logic in the channel SPs (they already filter `status='accepted'`).
+    - **`Admins`**: row deleted if the target was an admin. Admin status is a privilege, not an audit fact — deletion keeps `Admins` clean.
+    - **`Message`**: untouched. The removed user's historical posts continue to render with their `username` / `nickname` (which still exist in `User`). Their `is_admin` badge in old contexts is computed from current `Admins`, so it correctly disappears.
+    - **`User`**: never touched. The account, password, email, profile remain so the user can still log in, see other workspaces, and accept future invites.
+    - **Direct channels**: a DM with the removed user becomes effectively read-only for the remaining party (their counterpart's `ChannelAccess` is `'removed'`, so neither side can post — DMs cannot have new members added). History stays visible to whoever is still `accepted`. v1 does **not** auto-delete DMs.
+    - **Re-invite**: `sp_invite_to_workspace` inserts a fresh `pending` row (existing `'user is already a workspace member'` check filters only `'accepted'`, so it correctly tolerates the `'removed'` row). On accept, only the new `WorkspaceAccess` row flips to `'accepted'`; the user must **opt back in** to public channels via `sp_join_public_channel` and be re-invited to private channels — old `'removed'` `ChannelAccess` rows are **not** revived.
+    - **Self-removal**: not allowed in v1 (`target_uid != _caller_uid` enforced by SP). Last-admin protection is **deferred to v2**.
+    - **Frontend safety check**: AdminPage shows the "Remove" affordance **only** when `isAdmin && member.uid !== currentUser.uid`. Every other constraint (target exists, target is accepted, caller is admin) is enforced by the SP — the client should not attempt to mirror those checks.
 
 Lock these before writing the corresponding stored procedures; if a procedure would contradict this list, fix the procedure or update this section first.
