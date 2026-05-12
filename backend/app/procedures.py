@@ -54,6 +54,20 @@ def _raise_admin_promote(exc: psycopg2.Error) -> None:
         raise WorkspaceProcedureError(msg or "invalid admin promote request") from exc
 
 
+def _raise_remove_workspace_member(exc: psycopg2.Error) -> None:
+    msg = exc.diag.message_primary if exc.diag else str(exc)
+    code = getattr(exc, "pgcode", None)
+    ml = (msg or "").lower()
+    if code == "P0001" or (
+        "caller not found" in ml
+        or "not a workspace admin" in ml
+        or "cannot remove yourself" in ml
+        or "cannot remove a workspace admin" in ml
+        or "target is not an accepted workspace member" in ml
+    ):
+        raise WorkspaceProcedureError(msg or "invalid remove workspace member request") from exc
+
+
 def create_workspace(caller_uid: int, wsname: str, description: str | None) -> int:
     """Run sp_create_workspace (Workspace + membership + admin + default ``general`` channel); return new wsid."""
     desc = None if description is None or not str(description).strip() else str(description).strip()
@@ -128,6 +142,22 @@ def promote_admin(caller_uid: int, wsid: int, target_uid: int) -> None:
         raise
 
 
+def remove_workspace_member(caller_uid: int, wsid: int, target_uid: int) -> None:
+    """Run sp_remove_workspace_member (soft-remove workspace + channel access)."""
+    try:
+        with connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT sp_remove_workspace_member(%s::INT, %s::INT, %s::INT)",
+                    (caller_uid, wsid, target_uid),
+                )
+    except WorkspaceProcedureError:
+        raise
+    except psycopg2.Error as e:
+        _raise_remove_workspace_member(e)
+        raise
+
+
 def _raise_channel_or_conflict(exc: psycopg2.Error) -> None:
     msg = exc.diag.message_primary if exc.diag else str(exc)
     code = getattr(exc, "pgcode", None)
@@ -144,6 +174,8 @@ def _raise_channel_or_conflict(exc: psycopg2.Error) -> None:
         or "channel not found" in ml
         or "not allowed to view channel members" in ml
         or "not an accepted channel member" in ml
+        or "direct channel inactive until both participants have channel access" in ml
+        or "direct channel inactive until all participants are workspace members" in ml
         or "only a workspace admin or the channel creator can invite to this private channel" in ml
         or "cannot invite to a direct channel" in ml
         or "invalid invitee" in ml
