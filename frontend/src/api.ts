@@ -149,9 +149,14 @@ async function apiFetch<T = unknown>(url: string, opts: RequestInit = {}): Promi
 
 // ── Auth ──────────────────────────────────────────────────────────────────────
 
-/** Check current session. Returns user or throws 401. */
-export function authMe() {
-  return apiFetch<AuthUser>("/api/auth/me");
+/** Check current session. Returns user or throws 401.
+ *  Also refreshes the in-memory CSRF token from the response — backend re-issues
+ *  `csrf_token` on every /me call (see feature_doc §7), and without this the
+ *  token stays empty after a page reload, so any subsequent write would 403. */
+export async function authMe() {
+  const data = await apiFetch<AuthUser & { csrf_token?: string }>("/api/auth/me");
+  if (data.csrf_token) setCsrfToken(data.csrf_token);
+  return data;
 }
 
 /** Login. Returns user + csrf_token. */

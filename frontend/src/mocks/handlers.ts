@@ -21,7 +21,9 @@ export const handlers = [
     const uid = db.getSession();
     if (!uid) return json({ error: "Not logged in" }, 401);
     const u = db.findUser(uid)!;
-    return json({ uid: u.uid, username: u.username, nickname: u.nickname, email: u.email });
+    // Backend re-issues csrf_token here per feature_doc §7; mirror so a page
+    // reload in mock mode behaves the same as against the real backend.
+    return json({ uid: u.uid, username: u.username, nickname: u.nickname, email: u.email, csrf_token: CSRF });
   }),
 
   http.post("/api/auth/login", async ({ request }) => {
