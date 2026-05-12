@@ -256,6 +256,33 @@ export const handlers = [
     return json({ ok: true });
   }),
 
+  // Self-join a public channel (sp_join_public_channel). Public only; caller
+  // must be an accepted workspace member. No-op if already accepted.
+  http.post("/api/workspaces/:wsid/channels/:cname/join", ({ params }) => {
+    const { uid, error } = requireAuth();
+    if (error) return error;
+    const wsid = Number(params.wsid);
+    const cname = String(params.cname);
+    if (!db.wsRole(uid!, wsid)) return json({ error: "Not a workspace member" }, 403);
+    const ch = db.channels.find((c) => c.wsid === wsid && c.cname === cname);
+    if (!ch) return json({ error: "Channel not found" }, 404);
+    if (ch.type !== "public") return json({ error: "Channel is not public" }, 400);
+    const already = db.chAccess.find(
+      (a) => a.wsid === wsid && a.cname === cname && a.invitee_id === uid && a.status === "accepted",
+    );
+    if (!already) {
+      db.chAccess.push({
+        inviter_id: uid!,
+        invitee_id: uid!,
+        cname,
+        wsid,
+        sent_time: new Date().toISOString(),
+        status: "accepted",
+      });
+    }
+    return json({ ok: true });
+  }),
+
   // ── Messages ─────────────────────────────────────────────────────────────────
 
   http.get("/api/workspaces/:wsid/channels/:cname/messages", ({ params, request }) => {

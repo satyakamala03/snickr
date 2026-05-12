@@ -124,7 +124,7 @@ function ChannelView({ wsid, cname, type, members, isAdmin: _isAdmin, reloadWork
     if (!user) return;
     setJoining(true);
     try {
-      await api.joinChannel(wsid, cname, user.uid);
+      await api.joinChannel(wsid, cname);
       fetchChannelMembers();
       reloadWorkspace();
       notifications.show({

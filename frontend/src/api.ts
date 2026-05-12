@@ -275,13 +275,15 @@ export function inviteToChannel(wsid: number, cname: string, invitee_uid: number
 /**
  * Join a public channel as the current user.
  *
- * Reuses the invitation flow: self-invite (inviter == invitee) then immediately
- * accept it with the current timestamp, so the user ends up as an accepted member.
+ * Dedicated backend endpoint (sp_join_public_channel); inserts a self-accepted
+ * ChannelAccess row for the caller. Public channels only — private/direct
+ * still go through the invite/accept flow.
  */
-export async function joinChannel(wsid: number, cname: string, self_uid: number) {
-  await inviteToChannel(wsid, cname, self_uid);
-  const sent_time = new Date().toISOString();
-  await respondChannelInv(wsid, cname, sent_time, "accept");
+export function joinChannel(wsid: number, cname: string) {
+  return apiFetch<{ ok: true }>(
+    `/api/workspaces/${wsid}/channels/${cname}/join`,
+    { method: "POST" },
+  );
 }
 
 // ── Messages ──────────────────────────────────────────────────────────────────
