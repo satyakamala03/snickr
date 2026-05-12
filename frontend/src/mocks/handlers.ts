@@ -206,12 +206,47 @@ export const handlers = [
     if (error) return error;
     const wsid = Number(params.wsid);
     if (!db.wsRole(uid!, wsid)) return json({ error: "Not a member" }, 403);
-    const { cname, type, members } = await request.json() as any;
+    const body = (await request.json()) as any;
+    const type = body.type as "public" | "private" | "direct";
+    const now = new Date().toISOString();
+
+    if (type === "direct") {
+      // Body: { type: "direct", other_uid, cname? }
+      const otherUid = body.other_uid;
+      if (typeof otherUid !== "number") {
+        return json({ error: "other_uid required" }, 400);
+      }
+      if (otherUid === uid) {
+        return json({ error: "Cannot DM yourself" }, 400);
+      }
+      const other = db.findUser(otherUid);
+      const me = db.findUser(uid!)!;
+      if (!other) return json({ error: "User not found" }, 404);
+      // Convention: sorted usernames joined with "-".
+      const cname =
+        typeof body.cname === "string" && body.cname.trim()
+          ? body.cname.trim()
+          : [me.username, other.username].sort().join("-");
+      const existing = db.channels.find((c) => c.wsid === wsid && c.cname === cname);
+      if (!existing) {
+        db.channels.push({ cname, wsid, type });
+        // Both parties are accepted immediately — no DM invite flow (§13 #2).
+        db.chAccess.push({ inviter_id: uid!, invitee_id: uid!, cname, wsid, sent_time: now, status: "accepted" });
+        db.chAccess.push({ inviter_id: uid!, invitee_id: otherUid, cname, wsid, sent_time: now, status: "accepted" });
+      }
+      return json({ cname, type }, 201);
+    }
+
+    // public / private — body: { cname, type, members? }
+    const cname = String(body.cname);
     db.channels.push({ cname, wsid, type });
-    // Always include the creator; for DMs members=[other_uid] so creator would be missing without this.
-    const everyone = new Set<number>([uid!, ...(members ?? [])]);
-    for (const mid of everyone) {
-      db.chAccess.push({ inviter_id: uid!, invitee_id: mid, cname, wsid, sent_time: new Date().toISOString(), status: "accepted" });
+    db.chAccess.push({ inviter_id: uid!, invitee_id: uid!, cname, wsid, sent_time: now, status: "accepted" });
+    if (type === "private" && Array.isArray(body.members)) {
+      for (const mid of body.members as number[]) {
+        if (mid === uid) continue;
+        // Private channel invitees start as pending (§13 #1).
+        db.chAccess.push({ inviter_id: uid!, invitee_id: mid, cname, wsid, sent_time: now, status: "pending" });
+      }
     }
     return json({ cname, type }, 201);
   }),

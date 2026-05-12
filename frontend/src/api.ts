@@ -246,16 +246,27 @@ export function getChannels(wsid: number) {
   return apiFetch<ChannelSummary[]>(`/api/workspaces/${wsid}/channels`);
 }
 
-/** Create a channel in a workspace. */
+/** Create a channel in a workspace. Body shape varies by type (feature_doc §5.2):
+ *  - public:  { cname, type: "public" }
+ *  - private: { cname, type: "private", members: [<uid>...] }  (members get pending invites)
+ *  - direct:  { type: "direct", other_uid, cname? }            (cname optional — server may assign)
+ *  `members` is interpreted as: private → invitee list; direct → `[other_uid]`.
+ */
 export function createChannel(
   wsid: number,
   cname: string,
   type: "public" | "private" | "direct",
   members?: number[]
 ) {
+  const body: Record<string, unknown> =
+    type === "direct"
+      ? { type, other_uid: members?.[0], cname }
+      : type === "private"
+        ? { cname, type, members }
+        : { cname, type };
   return apiFetch<{ cname: string; type: string }>(`/api/workspaces/${wsid}/channels`, {
     method: "POST",
-    body: JSON.stringify({ cname, type, members }),
+    body: JSON.stringify(body),
   });
 }
 
