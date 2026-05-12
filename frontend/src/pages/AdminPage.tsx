@@ -10,22 +10,31 @@ import {
   Stack,
   Table,
   Badge,
+  Modal,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { IconUserPlus, IconShield, IconCrown } from "@tabler/icons-react";
+import { IconUserPlus, IconShield, IconCrown, IconUserMinus } from "@tabler/icons-react";
 import { useParams, Navigate } from "react-router-dom";
 import { useWorkspaceCtx } from "../layouts/WorkspaceLayout";
+import { useAuth } from "../auth";
 import { ColorAvatar } from "../components/Avatar";
 import * as api from "../api";
+
+type Member = ReturnType<typeof useWorkspaceCtx>["members"][number];
 
 export function AdminPage() {
   const { wsid: wsidStr } = useParams();
   const wsid = Number(wsidStr);
   const { workspace, members, isAdmin, reload } = useWorkspaceCtx();
+  const { user } = useAuth();
 
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviting, setInviting] = useState(false);
   const [promotingUid, setPromotingUid] = useState<number | null>(null);
+
+  const [removeTarget, setRemoveTarget] = useState<Member | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const closeRemove = () => { if (!removing) setRemoveTarget(null); };
 
   if (!workspace) return <Navigate to="/dashboard" replace />;
 
@@ -60,6 +69,29 @@ export function AdminPage() {
       });
     } finally {
       setInviting(false);
+    }
+  };
+
+  const handleRemove = async () => {
+    if (!removeTarget) return;
+    setRemoving(true);
+    try {
+      await api.removeWorkspaceMember(wsid, removeTarget.uid);
+      notifications.show({
+        title: "Member removed",
+        message: `${removeTarget.nickname || removeTarget.username} no longer has access to this workspace.`,
+        color: "indigo",
+      });
+      setRemoveTarget(null);
+      await reload();
+    } catch (err: unknown) {
+      notifications.show({
+        title: "Error",
+        message: err instanceof Error ? err.message : "Could not remove member.",
+        color: "red",
+      });
+    } finally {
+      setRemoving(false);
     }
   };
 
@@ -173,22 +205,60 @@ export function AdminPage() {
                   )}
                 </Table.Td>
                 <Table.Td style={{ textAlign: "right" }}>
-                  {!m.is_admin && (
-                    <Button
-                      size="xs"
-                      variant="light"
-                      loading={promotingUid === m.uid}
-                      onClick={() => handlePromote(m.uid, m.nickname || m.username)}
-                    >
-                      Promote to admin
-                    </Button>
-                  )}
+                  <Group gap="xs" justify="flex-end">
+                    {!m.is_admin && (
+                      <Button
+                        size="xs"
+                        variant="light"
+                        loading={promotingUid === m.uid}
+                        onClick={() => handlePromote(m.uid, m.nickname || m.username)}
+                      >
+                        Promote to admin
+                      </Button>
+                    )}
+                    {!m.is_admin && m.uid !== user?.uid && (
+                      <Button
+                        size="xs"
+                        variant="light"
+                        color="red"
+                        leftSection={<IconUserMinus size={14} />}
+                        onClick={() => setRemoveTarget(m)}
+                      >
+                        Remove
+                      </Button>
+                    )}
+                  </Group>
                 </Table.Td>
               </Table.Tr>
             ))}
           </Table.Tbody>
         </Table>
       </Paper>
+
+      <Modal
+        opened={!!removeTarget}
+        onClose={closeRemove}
+        title="Remove member"
+        radius="md"
+        centered
+        size="sm"
+      >
+        {removeTarget && (
+          <Stack gap="sm">
+            <Text size="sm">
+              Remove <strong>{removeTarget.nickname || removeTarget.username}</strong> from {workspace.wsname}? They will lose access to all channels in this workspace, but their account and past messages are preserved.
+            </Text>
+            <Group justify="flex-end" gap="sm" mt="xs">
+              <Button type="button" variant="default" onClick={closeRemove} disabled={removing}>
+                Cancel
+              </Button>
+              <Button color="red" onClick={handleRemove} loading={removing}>
+                Remove
+              </Button>
+            </Group>
+          </Stack>
+        )}
+      </Modal>
     </Box>
   );
 }

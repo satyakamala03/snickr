@@ -21,7 +21,9 @@ export const handlers = [
     const uid = db.getSession();
     if (!uid) return json({ error: "Not logged in" }, 401);
     const u = db.findUser(uid)!;
-    return json({ uid: u.uid, username: u.username, nickname: u.nickname, email: u.email });
+    // Backend re-issues csrf_token here per feature_doc §7; mirror so a page
+    // reload in mock mode behaves the same as against the real backend.
+    return json({ uid: u.uid, username: u.username, nickname: u.nickname, email: u.email, csrf_token: CSRF });
   }),
 
   http.post("/api/auth/login", async ({ request }) => {
@@ -131,6 +133,63 @@ export const handlers = [
     return json({ ok: true });
   }),
 
+  // Admin removes a workspace member — soft delete (feature_doc §13 #10):
+  //   WorkspaceAccess row flipped to status='removed' (preserves audit fields),
+  //   every ChannelAccess row for the target in this workspace flipped to 'removed',
+  //   Admins row deleted if target was an admin. User account / messages untouched.
+  http.delete("/api/workspaces/:wsid/members/:uid", ({ params }) => {
+    const { uid: callerUid, error } = requireAuth();
+    if (error) return error;
+    const wsid = Number(params.wsid);
+    const targetUid = Number(params.uid);
+
+    if (db.wsRole(callerUid!, wsid) !== "admin") {
+      return json({ error: "Admins only" }, 403);
+    }
+    if (targetUid === callerUid) {
+      return json({ error: "Cannot remove yourself" }, 400);
+    }
+    if (db.admins.some((a) => a.admin_id === targetUid && a.wsid === wsid)) {
+      return json({ error: "Cannot remove a workspace admin" }, 403);
+    }
+
+    const target = db.findUser(targetUid);
+    const targetEmail = target?.email;
+    const wsRow = targetEmail
+      ? db.wsAccess.find(
+          (a) =>
+            a.wsid === wsid &&
+            a.invitee_email === targetEmail &&
+            a.status === "accepted",
+        )
+      : undefined;
+    // Same 404 body whether the workspace, user, or membership doesn't exist —
+    // avoids leaking membership.
+    if (!wsRow) return json({ error: "Member not found" }, 404);
+
+    const now = new Date().toISOString();
+    wsRow.status = "removed";
+    wsRow.update_time = now;
+
+    for (const ca of db.chAccess) {
+      if (
+        ca.wsid === wsid &&
+        ca.invitee_id === targetUid &&
+        ca.status !== "removed"
+      ) {
+        ca.status = "removed";
+        ca.update_time = now;
+      }
+    }
+
+    const adminIdx = db.admins.findIndex(
+      (a) => a.admin_id === targetUid && a.wsid === wsid,
+    );
+    if (adminIdx >= 0) db.admins.splice(adminIdx, 1);
+
+    return json({ ok: true });
+  }),
+
   // ── Channels ─────────────────────────────────────────────────────────────────
 
   http.get("/api/workspaces/:wsid/channels", ({ params }) => {
@@ -147,12 +206,47 @@ export const handlers = [
     if (error) return error;
     const wsid = Number(params.wsid);
     if (!db.wsRole(uid!, wsid)) return json({ error: "Not a member" }, 403);
-    const { cname, type, members } = await request.json() as any;
+    const body = (await request.json()) as any;
+    const type = body.type as "public" | "private" | "direct";
+    const now = new Date().toISOString();
+
+    if (type === "direct") {
+      // Body: { type: "direct", other_uid, cname? }
+      const otherUid = body.other_uid;
+      if (typeof otherUid !== "number") {
+        return json({ error: "other_uid required" }, 400);
+      }
+      if (otherUid === uid) {
+        return json({ error: "Cannot DM yourself" }, 400);
+      }
+      const other = db.findUser(otherUid);
+      const me = db.findUser(uid!)!;
+      if (!other) return json({ error: "User not found" }, 404);
+      // Convention: sorted usernames joined with "-".
+      const cname =
+        typeof body.cname === "string" && body.cname.trim()
+          ? body.cname.trim()
+          : [me.username, other.username].sort().join("-");
+      const existing = db.channels.find((c) => c.wsid === wsid && c.cname === cname);
+      if (!existing) {
+        db.channels.push({ cname, wsid, type });
+        // Both parties are accepted immediately — no DM invite flow (§13 #2).
+        db.chAccess.push({ inviter_id: uid!, invitee_id: uid!, cname, wsid, sent_time: now, status: "accepted" });
+        db.chAccess.push({ inviter_id: uid!, invitee_id: otherUid, cname, wsid, sent_time: now, status: "accepted" });
+      }
+      return json({ cname, type }, 201);
+    }
+
+    // public / private — body: { cname, type, members? }
+    const cname = String(body.cname);
     db.channels.push({ cname, wsid, type });
-    // Always include the creator; for DMs members=[other_uid] so creator would be missing without this.
-    const everyone = new Set<number>([uid!, ...(members ?? [])]);
-    for (const mid of everyone) {
-      db.chAccess.push({ inviter_id: uid!, invitee_id: mid, cname, wsid, sent_time: new Date().toISOString(), status: "accepted" });
+    db.chAccess.push({ inviter_id: uid!, invitee_id: uid!, cname, wsid, sent_time: now, status: "accepted" });
+    if (type === "private" && Array.isArray(body.members)) {
+      for (const mid of body.members as number[]) {
+        if (mid === uid) continue;
+        // Private channel invitees start as pending (§13 #1).
+        db.chAccess.push({ inviter_id: uid!, invitee_id: mid, cname, wsid, sent_time: now, status: "pending" });
+      }
     }
     return json({ cname, type }, 201);
   }),
@@ -194,6 +288,33 @@ export const handlers = [
     const cname = String(params.cname);
     const { invitee_uid } = await request.json() as any;
     db.chAccess.push({ inviter_id: uid!, invitee_id: invitee_uid, cname, wsid, sent_time: new Date().toISOString(), status: "pending" });
+    return json({ ok: true });
+  }),
+
+  // Self-join a public channel (sp_join_public_channel). Public only; caller
+  // must be an accepted workspace member. No-op if already accepted.
+  http.post("/api/workspaces/:wsid/channels/:cname/join", ({ params }) => {
+    const { uid, error } = requireAuth();
+    if (error) return error;
+    const wsid = Number(params.wsid);
+    const cname = String(params.cname);
+    if (!db.wsRole(uid!, wsid)) return json({ error: "Not a workspace member" }, 403);
+    const ch = db.channels.find((c) => c.wsid === wsid && c.cname === cname);
+    if (!ch) return json({ error: "Channel not found" }, 404);
+    if (ch.type !== "public") return json({ error: "Channel is not public" }, 400);
+    const already = db.chAccess.find(
+      (a) => a.wsid === wsid && a.cname === cname && a.invitee_id === uid && a.status === "accepted",
+    );
+    if (!already) {
+      db.chAccess.push({
+        inviter_id: uid!,
+        invitee_id: uid!,
+        cname,
+        wsid,
+        sent_time: new Date().toISOString(),
+        status: "accepted",
+      });
+    }
     return json({ ok: true });
   }),
 

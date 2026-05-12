@@ -20,7 +20,8 @@ export interface WorkspaceAccess {
   invitee_email: string;
   wsid: number;
   sent_time: string;
-  status: "pending" | "accepted" | "rejected";
+  status: "pending" | "accepted" | "rejected" | "removed";
+  update_time?: string;
 }
 
 export interface Channel {
@@ -35,7 +36,8 @@ export interface ChannelAccess {
   cname: string;
   wsid: number;
   sent_time: string;
-  status: "pending" | "accepted" | "rejected";
+  status: "pending" | "accepted" | "rejected" | "removed";
+  update_time?: string;
 }
 
 export interface Message {

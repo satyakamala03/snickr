@@ -52,6 +52,21 @@ export function WorkspaceLayout() {
       .finally(() => setInitialLoading(false));
   }, [fetchAll]);
 
+  // Refetch silently when the user tabs back or refocuses — cheap "real-time"-ish
+  // behavior without polling. Catches things like "another admin removed me",
+  // "someone created a channel I was invited to", etc.
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState === "visible") fetchAll().catch(console.error);
+    };
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [fetchAll]);
+
   // Subsequent reloads (after creating a channel, DM, etc.) refetch silently
   // so the sidebar isn't replaced by a full-page spinner — and callers can
   // `await reload()` before navigating, ensuring the new entity is in `channels`.

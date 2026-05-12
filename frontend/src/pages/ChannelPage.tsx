@@ -119,12 +119,26 @@ function ChannelView({ wsid, cname, type, members, isAdmin: _isAdmin, reloadWork
   // they can see in the sidebar but haven't actually joined yet.
   const showJoinOverlay = type === "public" && membersLoaded && !isMember;
 
+  // For a DM, "deserted" means the counterpart was removed from the workspace
+  // (their ChannelAccess was flipped to 'removed' by sp_remove_workspace_member),
+  // so channelMembers returns only the surviving party. Derive the counterpart's
+  // username from the DM cname (sorted "userA-userB" convention).
+  const dmCounterpartUsername =
+    type === "direct" && user
+      ? cname.split("-").find((u) => u !== user.username) ?? null
+      : null;
+  const dmCounterpartGone =
+    type === "direct" &&
+    membersLoaded &&
+    isMember &&
+    !channelMembers.some((m) => m.uid !== user?.uid);
+
   const [joining, setJoining] = useState(false);
   const handleJoin = async () => {
     if (!user) return;
     setJoining(true);
     try {
-      await api.joinChannel(wsid, cname, user.uid);
+      await api.joinChannel(wsid, cname);
       fetchChannelMembers();
       reloadWorkspace();
       notifications.show({
@@ -180,14 +194,39 @@ function ChannelView({ wsid, cname, type, members, isAdmin: _isAdmin, reloadWork
     (m) => m.uid !== user?.uid && !channelMemberIds.has(m.uid)
   );
 
-  useEffect(() => {
-    setLoading(true);
+  const fetchMessages = (showSpinner: boolean) => {
+    if (showSpinner) setLoading(true);
     // Backend returns newest-first; reverse to oldest-first for display.
     api
       .getMessages(wsid, cname)
       .then((msgs) => setMessages([...msgs].reverse()))
       .catch(console.error)
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (showSpinner) setLoading(false);
+      });
+  };
+
+  useEffect(() => {
+    fetchMessages(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wsid, cname]);
+
+  // Refetch on tab/window focus for cheap real-time freshness. Silent refetch
+  // (no spinner) so the UI doesn't flicker when nothing changed.
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState === "visible") {
+        fetchMessages(false);
+        fetchChannelMembers();
+      }
+    };
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", refresh);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wsid, cname]);
 
   // Scroll to bottom when messages arrive.
@@ -338,45 +377,71 @@ function ChannelView({ wsid, cname, type, members, isAdmin: _isAdmin, reloadWork
           )}
         </ScrollArea>
 
-        {/* Composer */}
-        <Box px="lg" py="md" style={{ borderTop: "1px solid var(--mantine-color-gray-2)" }}>
-          <Group
-            align="flex-end"
-            gap={8}
-            style={{
-              border: "1px solid var(--mantine-color-gray-3)",
-              borderRadius: 10,
-              padding: 8,
-              background: "white",
-            }}
+        {/* Composer — replaced by a notice when the DM counterpart was removed from the workspace. */}
+        {dmCounterpartGone ? (
+          <Box
+            px="lg"
+            py="md"
+            style={{ borderTop: "1px solid var(--mantine-color-gray-2)" }}
           >
-            <ActionIcon variant="subtle" color="gray" aria-label="Add">
-              <IconPlus size={18} />
-            </ActionIcon>
-            <Textarea
-              value={draft}
-              onChange={(e) => setDraft(e.currentTarget.value)}
-              onKeyDown={onKey}
-              placeholder={`Message ${type === "direct" ? "" : "#"}${cname}`}
-              autosize
-              minRows={1}
-              maxRows={6}
-              variant="unstyled"
-              style={{ flex: 1 }}
-            />
-            <ActionIcon
-              variant={draft.trim() ? "filled" : "light"}
-              color="indigo"
-              size="lg"
-              onClick={send}
-              disabled={!draft.trim()}
-              loading={sending}
-              aria-label="Send"
+            <Box
+              p="md"
+              style={{
+                background: "var(--mantine-color-gray-0)",
+                border: "1px solid var(--mantine-color-gray-2)",
+                borderRadius: 10,
+                textAlign: "center",
+              }}
             >
-              <IconSend2 size={18} />
-            </ActionIcon>
-          </Group>
-        </Box>
+              <Text size="sm" c="dimmed">
+                <Text span fw={600} c="gray.8">
+                  {dmCounterpartUsername ? `@${dmCounterpartUsername}` : "The other user"}
+                </Text>
+                {" "}is no longer in this workspace. You can read past messages but
+                can&apos;t send new ones.
+              </Text>
+            </Box>
+          </Box>
+        ) : (
+          <Box px="lg" py="md" style={{ borderTop: "1px solid var(--mantine-color-gray-2)" }}>
+            <Group
+              align="flex-end"
+              gap={8}
+              style={{
+                border: "1px solid var(--mantine-color-gray-3)",
+                borderRadius: 10,
+                padding: 8,
+                background: "white",
+              }}
+            >
+              <ActionIcon variant="subtle" color="gray" aria-label="Add">
+                <IconPlus size={18} />
+              </ActionIcon>
+              <Textarea
+                value={draft}
+                onChange={(e) => setDraft(e.currentTarget.value)}
+                onKeyDown={onKey}
+                placeholder={`Message ${type === "direct" ? "" : "#"}${cname}`}
+                autosize
+                minRows={1}
+                maxRows={6}
+                variant="unstyled"
+                style={{ flex: 1 }}
+              />
+              <ActionIcon
+                variant={draft.trim() ? "filled" : "light"}
+                color="indigo"
+                size="lg"
+                onClick={send}
+                disabled={!draft.trim()}
+                loading={sending}
+                aria-label="Send"
+              >
+                <IconSend2 size={18} />
+              </ActionIcon>
+            </Group>
+          </Box>
+        )}
       </Box>
 
       {/* Right panel — channel members */}
