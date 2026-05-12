@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { Box, Title, Text, SimpleGrid, Paper, Group, Badge } from "@mantine/core";
-import { IconShield } from "@tabler/icons-react";
+import { Box, Title, Text, SimpleGrid, Paper, Group, Badge, Button, Stack } from "@mantine/core";
+import { IconShield, IconBuildingCommunity, IconMailbox, IconArrowLeft } from "@tabler/icons-react";
 import { useNavigate } from "react-router-dom";
 import { ColorAvatar } from "../components/Avatar";
 import * as api from "../api";
@@ -8,10 +8,17 @@ import * as api from "../api";
 export function DashboardPage() {
   const nav = useNavigate();
   const [wsList, setWsList] = useState<api.WorkspaceSummary[]>([]);
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    api.getWorkspaces().then(setWsList).catch(console.error);
+    api
+      .getWorkspaces()
+      .then(setWsList)
+      .catch(console.error)
+      .finally(() => setLoading(false));
   }, []);
+
+  const isEmpty = !loading && wsList.length === 0;
 
   return (
     <Box style={{ flex: 1, padding: "48px 56px", overflowY: "auto" }}>
@@ -21,6 +28,57 @@ export function DashboardPage() {
       <Text c="dimmed" mb="xl">
         Sorted alphabetically. Pick one to jump in.
       </Text>
+
+      {isEmpty && (
+        <Paper
+          withBorder
+          radius="md"
+          p="xl"
+          maw={560}
+          style={{ background: "white" }}
+        >
+          <Stack gap="md" align="center" style={{ textAlign: "center" }}>
+            <Box
+              style={{
+                width: 56,
+                height: 56,
+                borderRadius: 14,
+                background: "var(--mantine-color-indigo-1)",
+                color: "var(--mantine-color-indigo-6)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <IconBuildingCommunity size={28} />
+            </Box>
+            <Box>
+              <Title order={4} mb={4}>
+                You're not in any workspaces yet
+              </Title>
+              <Text size="sm" c="dimmed">
+                Workspaces are where your team chats, organizes channels, and shares DMs.
+                Create one to get started, or check your inbox for pending invitations.
+              </Text>
+            </Box>
+            <Group gap="sm" mt="xs">
+              <Button
+                variant="default"
+                leftSection={<IconMailbox size={16} />}
+                onClick={() => nav("/invitations")}
+              >
+                View invitations
+              </Button>
+            </Group>
+            <Group gap={6} c="dimmed" mt={4}>
+              <IconArrowLeft size={14} />
+              <Text size="xs" c="dimmed">
+                Or use the <Text span fw={600}>+</Text> button on the left rail to create a workspace.
+              </Text>
+            </Group>
+          </Stack>
+        </Paper>
+      )}
 
       <SimpleGrid cols={{ base: 1, md: 2 }} spacing="lg" maw={1100}>
         {wsList.map((w) => (
