@@ -239,8 +239,28 @@ BEGIN
             USING ERRCODE = 'P0001';
     END IF;
 
-    -- Public channels are opt-in: accepted workspace members see them in the channel list but must
-    -- call sp_join_public_channel (POST .../channels/:cname/join) before reading/posting/member list.
+    -- Accepting one pending invite rejects every other pending row for this workspace + invitee email
+    -- (same PK allows multiple pendings with different sent_time). Keeps inbox/member lists sane.
+    IF act = 'accept' THEN
+        UPDATE WorkspaceAccess wa
+        SET
+            status = 'rejected',
+            update_time = ts
+        WHERE wa.wsid = _wsid
+          AND lower(trim(wa.invitee_email)) = caller_email
+          AND wa.status = 'pending';
+
+        -- Rejoining member: restore all prior channel participation in this workspace (public,
+        -- private, DM) that was soft-removed when they left the workspace.
+        UPDATE ChannelAccess ca
+        SET
+            status = 'accepted',
+            update_time = ts
+        WHERE ca.wsid = _wsid
+          AND ca.invitee_id = _caller_uid
+          AND ca.status = 'removed';
+    END IF;
+
 END;
 $$ LANGUAGE plpgsql;
 
@@ -291,6 +311,80 @@ BEGIN
     INSERT INTO Admins (admin_id, wsid, grantor_id, sent_time)
     VALUES (_target_uid, _wsid, _caller_uid, ts)
     ON CONFLICT (admin_id, wsid) DO NOTHING;
+END;
+$$ LANGUAGE plpgsql;
+
+
+-- Soft-remove an accepted workspace member (non-admin). Caller must be workspace admin.
+-- Sets WorkspaceAccess + ChannelAccess to status 'removed'; does not delete User/Message/Channel/Admins.
+CREATE OR REPLACE FUNCTION sp_remove_workspace_member(
+    _caller_uid INT,
+    _wsid INT,
+    _target_uid INT
+) RETURNS VOID AS $$
+DECLARE
+    ts TIMESTAMP := CURRENT_TIMESTAMP;
+    target_email TEXT;
+    n INT;
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM "User" WHERE uid = _caller_uid
+    ) THEN
+        RAISE EXCEPTION 'caller not found'
+            USING ERRCODE = 'P0001';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM Workspace w
+        JOIN Admins a ON a.wsid = w.wsid AND a.admin_id = _caller_uid
+        WHERE w.wsid = _wsid
+    ) THEN
+        RAISE EXCEPTION 'not a workspace admin'
+            USING ERRCODE = 'P0001';
+    END IF;
+
+    IF _target_uid = _caller_uid THEN
+        RAISE EXCEPTION 'cannot remove yourself'
+            USING ERRCODE = 'P0001';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+        FROM Admins ad
+        WHERE ad.wsid = _wsid
+          AND ad.admin_id = _target_uid
+    ) THEN
+        RAISE EXCEPTION 'cannot remove a workspace admin'
+            USING ERRCODE = 'P0001';
+    END IF;
+
+    SELECT lower(trim(email)) INTO target_email
+    FROM "User"
+    WHERE uid = _target_uid;
+
+    UPDATE WorkspaceAccess wa
+    SET
+        status = 'removed',
+        update_time = ts
+    WHERE wa.wsid = _wsid
+      AND wa.status = 'accepted'
+      AND lower(trim(wa.invitee_email)) = target_email;
+
+    GET DIAGNOSTICS n = ROW_COUNT;
+
+    IF n = 0 THEN
+        RAISE EXCEPTION 'target is not an accepted workspace member'
+            USING ERRCODE = 'P0001';
+    END IF;
+
+    UPDATE ChannelAccess ca
+    SET
+        status = 'removed',
+        update_time = ts
+    WHERE ca.wsid = _wsid
+      AND ca.invitee_id = _target_uid
+      AND ca.status <> 'removed';
 END;
 $$ LANGUAGE plpgsql;
 
@@ -481,10 +575,13 @@ CREATE OR REPLACE FUNCTION sp_create_direct_channel(
 ) RETURNS TEXT AS $$
 DECLARE
     final_cname TEXT;
-    canon TEXT;
+    candidate TEXT;
     ts TIMESTAMP := CURRENT_TIMESTAMP;
     ts2 TIMESTAMP;
+    ts3 TIMESTAMP;
     existing TEXT;
+    existing_ch TEXT;
+    creator_uid INT;
 BEGIN
     IF _other_uid IS NULL OR _other_uid = _caller_uid THEN
         RAISE EXCEPTION 'invalid other user'
@@ -515,6 +612,7 @@ BEGIN
             USING ERRCODE = 'P0001';
     END IF;
 
+    -- Active DM: both users already accepted on the same direct channel.
     SELECT ch.cname INTO existing
     FROM Channel ch
     WHERE ch.wsid = _wsid
@@ -540,21 +638,95 @@ BEGIN
     END IF;
 
     IF trim(coalesce(_cname, '')) = '' THEN
-        final_cname :=
+        candidate :=
             'dm-w' || _wsid::TEXT || '-u' || LEAST(_caller_uid, _other_uid)::TEXT
             || '-u' || GREATEST(_caller_uid, _other_uid)::TEXT;
     ELSE
-        canon := left(trim(_cname), 100);
+        candidate := left(trim(_cname), 100);
+    END IF;
+
+    -- Existing direct row (e.g. after workspace remove left ChannelAccess 'removed'): reactivate, do not INSERT Channel.
+    SELECT ch.cname, ch.created_by_uid INTO existing_ch, creator_uid
+    FROM Channel ch
+    WHERE ch.wsid = _wsid
+      AND ch.type = 'direct'
+      AND lower(trim(ch.cname)) = lower(trim(candidate))
+    LIMIT 1;
+
+    IF existing_ch IS NOT NULL THEN
+        IF creator_uid IS NULL THEN
+            creator_uid := _caller_uid;
+        END IF;
+
+        UPDATE ChannelAccess ca
+        SET
+            status = 'accepted',
+            update_time = ts
+        WHERE ca.wsid = _wsid
+          AND ca.cname = existing_ch
+          AND ca.invitee_id IN (_caller_uid, _other_uid)
+          AND ca.status = 'removed';
+
+        IF NOT EXISTS (
+            SELECT 1
+            FROM ChannelAccess ca
+            WHERE ca.wsid = _wsid
+              AND ca.cname = existing_ch
+              AND ca.invitee_id = _caller_uid
+              AND ca.status = 'accepted'
+        ) THEN
+            INSERT INTO ChannelAccess (
+                inviter_id, invitee_id, cname, wsid, sent_time, status, update_time
+            )
+            VALUES (creator_uid, _caller_uid, existing_ch, _wsid, ts, 'accepted', ts);
+        END IF;
+
+        IF NOT EXISTS (
+            SELECT 1
+            FROM ChannelAccess ca
+            WHERE ca.wsid = _wsid
+              AND ca.cname = existing_ch
+              AND ca.invitee_id = _other_uid
+              AND ca.status = 'accepted'
+        ) THEN
+            ts2 := ts + INTERVAL '1 microsecond';
+            INSERT INTO ChannelAccess (
+                inviter_id, invitee_id, cname, wsid, sent_time, status, update_time
+            )
+            VALUES (creator_uid, _other_uid, existing_ch, _wsid, ts2, 'accepted', ts2);
+        END IF;
+
+        IF NOT EXISTS (
+            SELECT 1
+            FROM ChannelAccess ca
+            WHERE ca.wsid = _wsid
+              AND ca.cname = existing_ch
+              AND ca.invitee_id = creator_uid
+              AND ca.inviter_id = creator_uid
+              AND ca.status = 'accepted'
+        ) THEN
+            ts3 := ts + INTERVAL '2 microsecond';
+            INSERT INTO ChannelAccess (
+                inviter_id, invitee_id, cname, wsid, sent_time, status, update_time
+            )
+            VALUES (creator_uid, creator_uid, existing_ch, _wsid, ts3, 'accepted', ts3);
+        END IF;
+
+        RETURN existing_ch;
+    END IF;
+
+    IF trim(coalesce(_cname, '')) <> '' THEN
         IF EXISTS (
             SELECT 1 FROM Channel ch
             WHERE ch.wsid = _wsid
-              AND lower(trim(ch.cname)) = lower(canon)
+              AND lower(trim(ch.cname)) = lower(trim(candidate))
         ) THEN
             RAISE EXCEPTION 'channel name already exists'
                 USING ERRCODE = 'P0001';
         END IF;
-        final_cname := canon;
     END IF;
+
+    final_cname := candidate;
 
     INSERT INTO Channel (cname, wsid, type, created_by_uid)
     VALUES (final_cname, _wsid, 'direct', _caller_uid);
@@ -803,6 +975,8 @@ $$ LANGUAGE plpgsql;
 
 
 -- Insert a channel message. Caller must have accepted ChannelAccess for the channel (§6 / §13).
+-- Direct channels: require exactly two accepted participants on the channel and each must be an
+-- accepted workspace member (prevents posting in a DM when the other party is not in the workspace).
 CREATE OR REPLACE FUNCTION sp_post_message(
     _caller_uid INT,
     _wsid INT,
@@ -812,6 +986,8 @@ CREATE OR REPLACE FUNCTION sp_post_message(
 DECLARE
     canon TEXT;
     txt TEXT;
+    ch_type TEXT;
+    dm_participants INT;
 BEGIN
     txt := trim(coalesce(_content, ''));
     IF txt = '' THEN
@@ -850,6 +1026,43 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'not an accepted channel member'
             USING ERRCODE = 'P0001';
+    END IF;
+
+    SELECT ch.type INTO ch_type
+    FROM Channel ch
+    WHERE ch.wsid = _wsid
+      AND ch.cname = canon;
+
+    IF ch_type = 'direct' THEN
+        SELECT COUNT(DISTINCT ca.invitee_id) INTO dm_participants
+        FROM ChannelAccess ca
+        WHERE ca.cname = canon
+          AND ca.wsid = _wsid
+          AND ca.status = 'accepted';
+
+        IF dm_participants <> 2 THEN
+            RAISE EXCEPTION 'direct channel inactive until both participants have channel access'
+                USING ERRCODE = 'P0001';
+        END IF;
+
+        IF EXISTS (
+            SELECT 1
+            FROM ChannelAccess ca
+            JOIN "User" u ON u.uid = ca.invitee_id
+            WHERE ca.cname = canon
+              AND ca.wsid = _wsid
+              AND ca.status = 'accepted'
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM WorkspaceAccess wa
+                  WHERE wa.wsid = _wsid
+                    AND wa.status = 'accepted'
+                    AND lower(trim(wa.invitee_email)) = lower(trim(u.email))
+              )
+        ) THEN
+            RAISE EXCEPTION 'direct channel inactive until all participants are workspace members'
+                USING ERRCODE = 'P0001';
+        END IF;
     END IF;
 
     RETURN QUERY

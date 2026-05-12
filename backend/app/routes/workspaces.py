@@ -15,6 +15,7 @@ from app.procedures import (
     create_workspace as sp_create_workspace,
     invite_to_workspace as sp_invite_to_workspace,
     promote_admin as sp_promote_admin,
+    remove_workspace_member as sp_remove_workspace_member,
 )
 
 bp = Blueprint("workspaces", __name__, url_prefix="/api/workspaces")
@@ -147,6 +148,31 @@ def promote_workspace_admin_route(wsid: int):
     return jsonify({"ok": True}), 200
 
 
+@bp.delete("/<int:wsid>/members/<int:uid>")
+@login_required
+def remove_workspace_member_route(wsid: int, uid: int):
+    err = _require_db()
+    if err:
+        return err
+
+    try:
+        sp_remove_workspace_member(_uid(), wsid, uid)
+    except WorkspaceProcedureError as e:
+        msg = e.message or ""
+        ml = msg.lower()
+        if "cannot remove yourself" in ml:
+            return json_error(msg, "VALIDATION_ERROR", 400)
+        if "not a workspace admin" in ml:
+            return json_error(msg, "FORBIDDEN", 403)
+        if "cannot remove a workspace admin" in ml:
+            return json_error(msg, "FORBIDDEN", 403)
+        if "target is not an accepted workspace member" in ml:
+            return json_error(msg, "NOT_FOUND", 404)
+        return json_error(msg, "WORKSPACE_REMOVE_FAILED", 400)
+
+    return jsonify({"ok": True}), 200
+
+
 @bp.get("/<int:wsid>")
 @login_required
 def workspace_detail(wsid: int):
@@ -209,7 +235,8 @@ def workspace_members(wsid: int):
 
             cur.execute(
                 """
-                SELECT u.uid, u.username, u.nickname,
+                SELECT DISTINCT ON (u.uid)
+                    u.uid, u.username, u.nickname,
                     EXISTS (
                         SELECT 1 FROM Admins ad
                         WHERE ad.admin_id = u.uid AND ad.wsid = %s
@@ -217,7 +244,7 @@ def workspace_members(wsid: int):
                 FROM WorkspaceAccess wa
                 JOIN "User" u ON lower(trim(u.email)) = lower(trim(wa.invitee_email))
                 WHERE wa.wsid = %s AND wa.status = 'accepted'
-                ORDER BY u.username ASC
+                ORDER BY u.uid ASC, u.username ASC
                 """,
                 (wsid, wsid),
             )

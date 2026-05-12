@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import secrets
 from functools import wraps
 
@@ -40,6 +41,10 @@ def register_csrf_protection(app) -> None:
         if request.path in exempt_paths:
             return None
         if not request.path.startswith("/api/"):
+            return None
+        # Dev-only escape hatch when Vite proxy / multi-port setups cause stale CSRF in the SPA.
+        # Set DISABLE_API_CSRF=1 in backend/.env — never enable in production.
+        if os.environ.get("DISABLE_API_CSRF", "").lower() in ("1", "true", "yes"):
             return None
 
         expected = session.get("csrf_token")

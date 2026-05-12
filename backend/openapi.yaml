@@ -840,6 +840,75 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApiError"
 
+  /api/workspaces/{wsid}/members/{uid}:
+    delete:
+      tags: [workspaces]
+      summary: Remove workspace member (soft delete)
+      description: >-
+        Calls `sp_remove_workspace_member`. **Workspace admins only.** Sets the target's
+        `WorkspaceAccess` and all their `ChannelAccess` rows in this workspace to status **`removed`**
+        (user account and messages unchanged). Cannot remove yourself or any workspace admin.
+        The same **`404`** `NOT_FOUND` response applies when the workspace is inaccessible, the target
+        uid is unknown, the target is not an **accepted** member, or the row was already removed
+        (concurrent remove — no membership leak). **`403`** `FORBIDDEN` distinguishes caller-not-admin
+        from target-is-admin via different `error` message strings. Requires session + CSRF.
+      parameters:
+        - in: path
+          name: wsid
+          required: true
+          schema:
+            type: integer
+        - in: path
+          name: uid
+          required: true
+          schema:
+            type: integer
+          description: Target user id (`target_uid`)
+        - in: header
+          name: X-CSRF-Token
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Member removed from workspace (access rows set to removed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "400":
+          description: Validation (e.g. cannot remove yourself)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "401":
+          description: Not logged in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "403":
+          description: CSRF failed, caller is not a workspace admin, or target is a workspace admin
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          description: >-
+            Target is not an accepted workspace member (same body if workspace id or user id is
+            invalid for this operation, or membership already removed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "503":
+          description: Database not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
   /api/workspaces/{wsid}/invitations:
     post:
       tags: [workspaces]
@@ -998,6 +1067,10 @@ paths:
       description: >-
         Body discriminates on **`type`** (feature_doc §5.2 **Channel POST bodies**).
         Requires session cookie + **X-CSRF-Token**.
+        **Direct (`type: "direct"`):** `sp_create_direct_channel` returns **`201`** with
+        `{ cname, type }` whether it inserts a new `Channel` or **reactivates** an existing
+        direct thread (same resolved `cname`) after a workspace remove left `ChannelAccess`
+        rows in **`removed`** — response shape is unchanged; `cname` is the canonical channel name.
       parameters:
         - in: path
           name: wsid
@@ -1307,7 +1380,9 @@ paths:
       description: >-
         **`sp_post_message`**. Requires **accepted** `ChannelAccess` (pending invitees cannot post).
         Public channels still require an accepted row — workspace-only visibility is not enough to post.
-        Session + **`X-CSRF-Token`**.
+        **`direct`:** posting requires **exactly two** distinct **accepted** channel participants and each
+        must be an **accepted** workspace member (otherwise **`400`** — no solo DM posts while the other
+        party is out of the workspace). Session + **`X-CSRF-Token`**.
       parameters:
         - in: path
           name: wsid
@@ -1465,7 +1540,8 @@ paths:
       summary: Accept or reject a workspace invitation
       description: >-
         Calls `sp_respond_workspace_invite`. `sent_time` must match the pending row exactly. Requires session + CSRF.
-        Accepting a workspace invite does **not** add `ChannelAccess` on public channels — use
+        On **accept**, every **other** pending `WorkspaceAccess` row for the same workspace and invitee email is set to **rejected**
+        so multiple stale invites cannot accumulate. Accepting a workspace invite does **not** add `ChannelAccess` on public channels — use
         `POST /api/workspaces/{wsid}/channels/{cname}/join` for each public channel the user wants to participate in.
       parameters:
         - in: header

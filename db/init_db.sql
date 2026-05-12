@@ -48,7 +48,7 @@ CREATE TABLE ChannelAccess (
     cname VARCHAR(100),
     wsid INT,
     sent_time TIMESTAMP,
-    status VARCHAR(10) CHECK (status IN ('pending', 'accepted', 'rejected')),
+    status VARCHAR(10) CHECK (status IN ('pending', 'accepted', 'rejected', 'removed')),
     update_time TIMESTAMP,
     PRIMARY KEY (inviter_id, invitee_id, cname, wsid, sent_time),
     FOREIGN KEY (cname, wsid) REFERENCES Channel(cname, wsid) ON DELETE CASCADE
@@ -60,7 +60,7 @@ CREATE TABLE WorkspaceAccess (
     invitee_email VARCHAR(255),
     wsid INT REFERENCES Workspace(wsid) ON DELETE CASCADE,
     sent_time TIMESTAMP,
-    status VARCHAR(10) CHECK (status IN ('pending', 'accepted', 'rejected')),
+    status VARCHAR(10) CHECK (status IN ('pending', 'accepted', 'rejected', 'removed')),
     update_time TIMESTAMP,
     PRIMARY KEY (inviter_uid, invitee_email, wsid, sent_time)
 );
