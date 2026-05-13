@@ -32,3 +32,6 @@ npm-debug.log*
 flask_session/
 
 cookies.txt
+
+# Local manual QA notes (remove this line when you want to track the file)
+QA.md
