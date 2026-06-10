@@ -1,6 +1,58 @@
 # snickr
 
-Team chat app: **React** (Vite) + **Flask** + **PostgreSQL**. Product scope, schema, and API contract are in `[feature_doc.md](feature_doc.md)`. Machine-readable API: `[backend/openapi.yaml](backend/openapi.yaml)` (Swagger UI at `**/api/docs`** when the backend is running).
+Team chat app: **React** (Vite) + **Flask** + **PostgreSQL**. Product scope, schema, and API contract are in `[feature_doc.md](feature_doc.md)`. Machine-readable API: `[backend/openapi.yaml](backend/openapi.yaml)` (Swagger UI at `/api/docs` when the backend is running).
+
+## Live demo
+
+
+|              |                                                                                  |
+| ------------ | -------------------------------------------------------------------------------- |
+| **App**      | [https://snickr.onrender.com](https://snickr.onrender.com)                       |
+| **Health**   | [https://snickr.onrender.com/api/health](https://snickr.onrender.com/api/health) |
+| **API docs** | [https://snickr.onrender.com/api/docs](https://snickr.onrender.com/api/docs)     |
+
+
+Anyone with the link can **register** and use the app (workspaces, channels, DMs, invites, search). No invite-only gate on the public deployment.
+
+**Cold start (Render free tier):** The service **spins down after ~15 minutes of idle traffic**. The first visit after that can take **30–60 seconds** while the container wakes up — refresh once if the page looks stuck. This is expected on the free plan; normal use after wake-up is fine.
+
+**Stack:** Docker image (SPA + Flask API, single origin) on [Render](https://render.com), PostgreSQL on [Neon](https://neon.tech). Deploy config lives on the `deploy` branch.
+
+## How to use the app
+
+**No real email delivery.** Registration and workspace invites store an **email address in the database only** — there is no SMTP, inbox, or verification link. Use any placeholder you like (e.g. `you@example.com`, `catto@test.com`). Workspace invites appear in the in-app **Invitations** inbox when someone **logs in as a user whose registered email exactly matches** the address the admin typed.
+
+### Try it yourself (one person)
+
+1. Open [https://snickr.onrender.com](https://snickr.onrender.com). If the first load is slow, wait for the cold start (see above) and refresh.
+2. **Register** — pick username, password, and a dummy email (not checked against a real mailbox).
+3. **Create a workspace** from the dashboard (you become admin; a `#general` public channel is created).
+4. Open `**#general`** — if you are not a member yet, click **Join** (public channels are listed but require an explicit join).
+5. **Send messages** in the channel; use **Search** (top bar) to find text across channels you can access.
+6. **Create channels** from the sidebar (+): public or private. **Start a DM** from the sidebar — pick another workspace member (after you have at least two members).
+7. **Profile** — update nickname or password from the account menu.
+
+### Two people — workspace invite (dummy email flow)
+
+1. **User A** registers with email `alice@example.com` and creates a workspace.
+2. **User B** registers in a separate browser (or incognito) with email `bob@example.com`.
+3. **User A** opens the workspace → **Admin settings** → **Invite by email** → enters `bob@example.com` → send.
+  *(Nothing is emailed — the invite is only stored in the DB.)*
+4. **User B** clicks the **Invitations** icon in the left rail → accepts the workspace invite.
+5. **User B** opens `#general` (or another public channel) → **Join** → chat.
+  **User A** can also **invite User B to a private channel** from the channel’s invite button (by member, not by email).
+
+### Tips
+
+
+| Topic                    | Behavior                                                                                       |
+| ------------------------ | ---------------------------------------------------------------------------------------------- |
+| Login                    | Username **or** registered email + password                                                    |
+| Workspace invite         | Admin types invitee’s **registered** email; invitee sees it only after logging in as that user |
+| Channel invite (private) | Pick a workspace member in the UI — no email field                                             |
+| Public channels          | Visible in sidebar before join; click **Join** to post/read messages                           |
+| API                      | Session cookie + `X-CSRF-Token` on mutating requests (handled by the SPA after login)          |
+
 
 ## Prerequisites
 
@@ -57,7 +109,7 @@ Sessions use **flask-session** (filesystem under `backend/flask_session/`, gitig
 ### Auth and CSRF (short)
 
 - **Register** or **login** sets a **session cookie** and returns `**csrf_token`** in the JSON body.
-- `**GET /api/auth/me**` returns the current user and a `**csrf_token**` (use after reload).
+- `**GET /api/auth/me`** returns the current user and a `**csrf_token**` (use after reload).
 - Every mutating `**POST` / `PUT` / `PATCH` / `DELETE**` under `**/api/***`, except `**/api/auth/register**` and `**/api/auth/login**`, must send header `**X-CSRF-Token**` with that token. Details: `feature_doc.md` §7.
 
 ## Frontend
@@ -66,7 +118,7 @@ Sessions use **flask-session** (filesystem under `backend/flask_session/`, gitig
 cd frontend
 npm install
 npm run dev
-VITE_USE_MOCK=false SNICKR_FE_PORT=5174 SNICKR_API_PORT=5002 npm run dev
+VITE_USE_MOCK=false SNICKR_FE_PORT=5173 SNICKR_API_PORT=5000 npm run dev
 ```
 
 Default dev server: **[http://127.0.0.1:5173](http://127.0.0.1:5173)**. The Vite config proxies `**/api`** to **[http://127.0.0.1:5000](http://127.0.0.1:5000)**, so the SPA can call the API with same-origin paths. Optional env: copy `frontend/.env.example` to `.env.local` if you need overrides.
@@ -83,27 +135,58 @@ pytest tests/
 
 When you add or change routes, update `**backend/openapi.yaml**` in the same change as the Python handlers, and align narrative behavior with `**feature_doc.md**` (especially §5.2, §6, §12).
 
-## Docker (production, single origin)
+## Deploy (production)
 
-Build from the **repo root** (requires Docker Desktop running):
+Production uses a **multi-stage Docker image** at the repo root: build the Vite SPA, copy `dist` into `backend/static`, run **gunicorn** (Flask serves `/api/`* and the SPA on one host). Database schema is applied **outside** the image via `./db/reset.sh` against Neon (see Database setup).
+
+### Render (current hosting)
+
+
+| Setting           | Value                                                      |
+| ----------------- | ---------------------------------------------------------- |
+| Public URL        | [https://snickr.onrender.com](https://snickr.onrender.com) |
+| Branch            | `deploy`                                                   |
+| Runtime           | Docker (`Dockerfile` at repo root)                         |
+| Health check path | `/api/health`                                              |
+
+
+**Environment variables** (set in Render dashboard — not committed to git):
+
+
+| Variable                | Production value                                                                 |
+| ----------------------- | -------------------------------------------------------------------------------- |
+| `FLASK_ENV`             | `production`                                                                     |
+| `SECRET_KEY`            | long random string (`python3 -c "import secrets; print(secrets.token_hex(32))"`) |
+| `DATABASE_URL`          | Neon connection string with `?sslmode=require`                                   |
+| `SESSION_COOKIE_SECURE` | `1`                                                                              |
+| `CORS_ORIGINS`          | `https://snickr.onrender.com`                                                    |
+| `PORT`                  | *(leave unset — Render injects it)*                                              |
+
+
+No Secret Files or private Docker registry credential needed when building from this GitHub repo.
+
+### Local Docker smoke test
+
+Build from the **repo root** (requires Docker Desktop):
 
 ```bash
 docker build -t snickr .
 ```
 
-Run against Neon (or any Postgres). Set **`CORS_ORIGINS`** to the URL you open in the browser (for local Docker test, `http://localhost:8080`):
+Run against Neon (or any Postgres). Use your real `DATABASE_URL`, not a placeholder:
 
 ```bash
 docker run --rm -p 8080:8080 \
   -e PORT=8080 \
   -e FLASK_ENV=production \
   -e SECRET_KEY='replace-with-long-random-secret' \
-  -e DATABASE_URL='postgresql://...?sslmode=require' \
+  -e DATABASE_URL="$DATABASE_URL" \
   -e CORS_ORIGINS=http://localhost:8080 \
   -e SESSION_COOKIE_SECURE=0 \
   snickr
 ```
 
-Use **`SESSION_COOKIE_SECURE=1`** when the public URL is **HTTPS**. Open `http://localhost:8080` (SPA + `/api` on one host).
+Use `**SESSION_COOKIE_SECURE=1**` when the public URL is **HTTPS**. Open `http://localhost:8080` (SPA + `/api` on one host).
 
-Schema is **not** applied inside the image — run `./db/reset.sh` once against Neon before first deploy (see Database setup above).
+
+
