@@ -1,0 +1,40 @@
+# Git / IDE
+.git
+.gitignore
+.cursor
+.claude
+.idea
+.vscode
+.DS_Store
+
+# Env and secrets (inject at runtime)
+.env
+.env.*
+**/.env
+**/.env.*
+
+# Python
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.ruff_cache
+**/.mypy_cache
+**/.venv
+**/venv
+**/*.egg-info
+
+# Node / frontend dev artifacts
+frontend/node_modules
+frontend/dist
+
+# Flask dev sessions
+**/flask_session
+
+# Docs / local notes (not needed in image)
+docs
+QA.md
+frontend/FRONTEND_TEAM_HANDOFF.md
+agent-transcripts
+
+# DB scripts (schema applied separately via Neon + reset.sh)
+db

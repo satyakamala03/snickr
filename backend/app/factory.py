@@ -19,6 +19,7 @@ from app.routes.me import bp as me_bp
 from app.routes.messages import bp as messages_bp
 from app.routes.search import bp as search_bp
 from app.routes.workspaces import bp as workspaces_bp
+from app.spa import register_spa_routes
 
 
 def create_app() -> Flask:
@@ -57,5 +58,9 @@ def create_app() -> Flask:
     app.register_blueprint(messages_bp)
     app.register_blueprint(search_bp)
     app.register_blueprint(invitations_bp)
+
+    static_dir = backend_dir / "static"
+    if static_dir.is_dir():
+        register_spa_routes(app, static_dir)
 
     return app
