@@ -6,7 +6,7 @@ import os
 import secrets
 from functools import wraps
 
-from flask import jsonify, request, session
+from flask import current_app, jsonify, request, session
 
 
 def new_csrf_token() -> str:
@@ -59,7 +59,9 @@ def register_csrf_protection(app) -> None:
 
 def establish_authenticated_session(uid: int) -> str:
     """
-    Reset session payload and store uid + a fresh CSRF token (mitigate fixation; new server-side sid).
+    Reset session payload, store uid + a fresh CSRF token, and rotate the
+    server-side session id (mitigates fixation: a pre-login sid is never
+    reused for an authenticated session).
     Returns the CSRF token string for JSON responses.
     """
     session.clear()
@@ -67,6 +69,9 @@ def establish_authenticated_session(uid: int) -> str:
     session["uid"] = uid
     token = new_csrf_token()
     session["csrf_token"] = token
+    # regenerate() treats an empty session (clear() leaves only "_permanent") as
+    # falsy and no-ops, so this must run after uid/csrf_token are set, not before.
+    current_app.session_interface.regenerate(session)
     return token
 
 

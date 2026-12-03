@@ -14,7 +14,7 @@ Team chat app: **React** (Vite) + **Flask** + **PostgreSQL**. Product scope, sch
 
 Anyone with the link can **register** and use the app (workspaces, channels, DMs, invites, search). No invite-only gate on the public deployment.
 
-**Cold start (Render free tier):** The service **spins down after ~15 minutes of idle traffic**. The first visit after that can take **30–60 seconds** while the container wakes up — refresh once if the page looks stuck. This is expected on the free plan; normal use after wake-up is fine.
+**Cold start (Render free tier):** The service **spins down after ~15 minutes of idle traffic**. The first visit after that can take **30–60 seconds** while the container wakes up — refresh once if the page looks stuck. This is expected on the free plan; normal use after wake-up is fine. Sessions are stored in Postgres, not the container, so **you stay logged in across a spin-down** (and across restarts/redeploys).
 
 **Stack:** Docker image (SPA + Flask API, single origin) on [Render](https://render.com), PostgreSQL on [Neon](https://neon.tech). Deploy config lives on the `deploy` branch.
 
@@ -104,7 +104,7 @@ Useful URLs (default **[http://127.0.0.1:5000](http://127.0.0.1:5000)**):
 - **Swagger:** [http://127.0.0.1:5000/api/docs](http://127.0.0.1:5000/api/docs)  
 - **Health:** [http://127.0.0.1:5000/api/health](http://127.0.0.1:5000/api/health)
 
-Sessions use **flask-session** (filesystem under `backend/flask_session/`, gitignored). For the browser SPA, `**CORS_ORIGINS`** must include the Vite origin (see `.env.example`).
+Sessions use **flask-session**: stored in **Postgres** (table `flask_sessions`, auto-created) when `DATABASE_URL` is set, falling back to the filesystem (`backend/flask_session/`, gitignored) otherwise. Override with `SESSION_BACKEND=filesystem`/`sqlalchemy`. Postgres-backed sessions survive container restarts and redeploys, and support multiple gunicorn workers/instances since session state no longer lives on local disk. For the browser SPA, `**CORS_ORIGINS`** must include the Vite origin (see `.env.example`).
 
 ### Auth and CSRF (short)
 
@@ -129,6 +129,12 @@ Default dev server: **[http://127.0.0.1:5173](http://127.0.0.1:5173)**. The Vite
 cd backend
 pip install -e ".[dev]"
 pytest tests/
+```
+
+Runs DB-less by default. To also run the Postgres session tests (restart survival, logout invalidation, session-id rotation, CSRF-after-reload), point `TEST_DATABASE_URL` at a local or branch Postgres — **never the production Neon database**:
+
+```bash
+TEST_DATABASE_URL="postgresql://USER:PASSWORD@localhost:5432/snickr_test" pytest tests/
 ```
 
 ## API contract
@@ -156,8 +162,9 @@ Production uses a **multi-stage Docker image** at the repo root: build the Vite 
 | Variable                | Production value                                                                 |
 | ----------------------- | -------------------------------------------------------------------------------- |
 | `FLASK_ENV`             | `production`                                                                     |
-| `SECRET_KEY`            | long random string (`python3 -c "import secrets; print(secrets.token_hex(32))"`) |
+| `SECRET_KEY`            | long random string (`python3 -c "import secrets; print(secrets.token_hex(32))"`), stable across deploys |
 | `DATABASE_URL`          | Neon connection string with `?sslmode=require`                                   |
+| `SESSION_BACKEND`       | *(leave unset — defaults to `sqlalchemy` since `DATABASE_URL` is set)*            |
 | `SESSION_COOKIE_SECURE` | `1`                                                                              |
 | `CORS_ORIGINS`          | `https://snickr.onrender.com`                                                    |
 | `PORT`                  | *(leave unset — Render injects it)*                                              |
@@ -188,5 +195,5 @@ docker run --rm -p 8080:8080 \
 
 Use `**SESSION_COOKIE_SECURE=1**` when the public URL is **HTTPS**. Open `http://localhost:8080` (SPA + `/api` on one host).
 
-
+Log in, then **stop and restart the container** (`docker stop`/`docker start`, or re-run `docker run`) and refresh — you should still be logged in, since the session lives in Postgres rather than the container.
 

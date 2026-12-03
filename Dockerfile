@@ -26,6 +26,8 @@ COPY --from=frontend-build /build/dist ./static
 
 ENV PORT=8080
 ENV FLASK_ENV=production
+# Sessions default to the sqlalchemy backend (Postgres) once DATABASE_URL is set;
+# SESSION_FILE_DIR only matters if SESSION_BACKEND=filesystem is forced.
 ENV SESSION_FILE_DIR=/tmp/snickr_sessions
 
 EXPOSE 8080
